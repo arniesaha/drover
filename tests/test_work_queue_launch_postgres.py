@@ -448,6 +448,34 @@ def test_exact_github_recovery_retries_signed_sessionless_intent_once(
         == service.config.goals[0].github_acceptance_profiles["866"].revision
     )
     assert bridge.resolve(run_key) is None
+    automatic_key = identity(
+        service.config.workspace_id,
+        "launch",
+        866,
+        "automatic-intent-retained-as-auditable-history",
+        "work",
+    )
+    service.store.intent(
+        "control:queue-execution",
+        REF,
+        "launch",
+        automatic_key,
+        "work",
+        0,
+        "goal:launch",
+    )
+    automatic_binding = bridge.prepare_work_coordinator_binding(
+        automatic_key,
+        "work",
+        REF,
+        "launch",
+        authority={
+            "labels": provider.item["operator_authority_labels"],
+            "local_candidate_number": 866,
+        },
+    )
+    service.store.bind_work_coordinator_launch(automatic_key, automatic_binding)
+    assert bridge.resolve(automatic_key) is None
 
     monkeypatch.setattr(
         bridge.collector, "proxy_create_harness_session", original_create
@@ -463,6 +491,10 @@ def test_exact_github_recovery_retries_signed_sessionless_intent_once(
     assert recovered["actor_principal"] == "control:operator"
     assert recovered["failure_count"] == 0
     assert len(harnessd.requests) == 1
+    automatic = service.store.links(run_key=automatic_key)[0]
+    assert automatic["session_id"] is None
+    assert automatic["actor_principal"] == "control:queue-execution"
+    assert json.loads(automatic["work_coordinator_binding_json"]) == automatic_binding
     assert (
         service.call(
             "recover",

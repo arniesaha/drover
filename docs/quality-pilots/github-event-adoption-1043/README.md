@@ -283,9 +283,13 @@ the retained work `run_key` from `GET /work/get`, the coordinator may send one
 It reads the configured provider source and each usable host first; a found
 session is associated to that same link, while unavailable, changed-profile,
 source, signature, capacity, serialization, or duplicate-execution facts stop
-without a create. A repeated recovery that finds a session returns the existing
-link and cannot create a second session. This later operator action is outside
-this packet and must not be performed while the current cause is unresolved.
+without a create. Other sessionless links for the same item are preserved as
+audit history and are read-inspected by their own retained keys; a found or
+unavailable peer stops recovery, while an absent peer is not treated as an
+accepted execution. A repeated recovery that finds a session returns the
+existing link and cannot create a second session. This later operator action is
+outside this packet and must not be performed while the current cause is
+unresolved.
 
 `status:review` is verifier-only and is reached only after the work agent's
 in-turn deferred completion and current CI continuation. It is never the label

@@ -566,6 +566,7 @@ class WorkService:
         preflight,
         preflight_needed,
         actor=None,
+        inspected_sessionless_keys=frozenset(),
     ):
         """Route and dispatch one already-persisted launch intent.
 
@@ -615,6 +616,7 @@ class WorkService:
             link
             for link in self.harness.active(self.store.links())
             if link["run_key"] != run_key
+            and link["run_key"] not in inspected_sessionless_keys
         ]
         if (
             len(active) >= policy.capacity.workspace_workers
@@ -626,6 +628,7 @@ class WorkService:
         # so it keeps blocking a second execution of the same item.
         if any(
             l["run_key"] != run_key
+            and l["run_key"] not in inspected_sessionless_keys
             and l["goal_id"] == goal_id
             and l["item_number"] == number
             and not stale_sessionless_intent(
@@ -802,6 +805,16 @@ class WorkService:
             request_key = run_key
 
         preflight = getattr(self.harness, "reserve_work_coordinator_launch", None)
+        inspected_sessionless_keys = set()
+        for other in self.store.links(goal_id=goal_id, number=number):
+            if other["run_key"] == run_key or other["session_id"] is not None:
+                continue
+            # A retained competing intent is audit history, not authority for
+            # this recovery. It may be ignored only after the same read-only
+            # exact-key inspection proves that no daemon session exists.
+            if self.harness.resolve(other["run_key"]) is not None:
+                raise WorkDenied("existing execution requires inspection")
+            inspected_sessionless_keys.add(other["run_key"])
         return self._dispatch_launch_intent(
             provider=provider,
             policy=policy,
@@ -820,6 +833,7 @@ class WorkService:
             binding=binding,
             preflight=preflight,
             preflight_needed=True,
+            inspected_sessionless_keys=frozenset(inspected_sessionless_keys),
         )
 
     def link(self, goal_id, number, run_key, session_id, *, actor, pr_number=None):
