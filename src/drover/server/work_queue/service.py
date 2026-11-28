@@ -720,10 +720,11 @@ class WorkService:
         ):
             raise PermissionError("recovery outside exact persisted intent")
         row = rows[0]
-        # Inspect each usable host before any reservation or create.  The
-        # bridge only queries by this retained client-session key; a later
-        # successful current-authority check decides whether it may associate.
-        session = self.harness.resolve(run_key)
+        # Recovery's absence proof is stricter than ordinary launch. The
+        # bridge checks every registered host's availability before any
+        # reservation or create, because an offline host may still hold this
+        # retained client-session key.
+        session = self.harness.resolve(run_key, strict_absence=True)
         scope = next(scope for scope in self.config.goals if scope.goal_id == goal_id)
         profile = scope.github_acceptance_profiles.get(str(number))
         if (
@@ -800,6 +801,17 @@ class WorkService:
                 raise WorkDenied("verification recovery parent is unavailable")
             request_key, parent = matches[0]
             parent_session_id = parent["session_id"]
+            terminal_done = getattr(self.harness, "terminal_work_done", None)
+            if (
+                not callable(terminal_done)
+                or terminal_done(parent["run_key"]) is not True
+            ):
+                raise WorkDenied("verification recovery parent is not terminal")
+            if (
+                provider.exact_head_check_state(source["head"], source["branch"])
+                != "green"
+            ):
+                raise WorkDenied("verification recovery required checks are not green")
             verified_terminal_parent = True
         else:
             request_key = run_key
@@ -812,7 +824,7 @@ class WorkService:
             # A retained competing intent is audit history, not authority for
             # this recovery. It may be ignored only after the same read-only
             # exact-key inspection proves that no daemon session exists.
-            if self.harness.resolve(other["run_key"]) is not None:
+            if self.harness.resolve(other["run_key"], strict_absence=True) is not None:
                 raise WorkDenied("existing execution requires inspection")
             inspected_sessionless_keys.add(other["run_key"])
         return self._dispatch_launch_intent(

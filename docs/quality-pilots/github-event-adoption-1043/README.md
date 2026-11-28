@@ -280,12 +280,14 @@ has installed a harness runtime that passes the compatibility probe. Then, using
 the retained work `run_key` from `GET /work/get`, the coordinator may send one
 `POST /work/recover` with
 `{"goal_id":"github-event-adoption-1043","number":1043,"run_key":"<retained-run-key>","estimated_cost":1}`.
-It reads the configured provider source and each usable host first; a found
-session is associated to that same link, while unavailable, changed-profile,
+It reads the configured provider source and every registered host's
+availability first; a found session is associated to that same link, while an
+unusable or unavailable host, changed-profile,
 source, signature, capacity, serialization, or duplicate-execution facts stop
 without a create. Other sessionless links for the same item are preserved as
 audit history and are read-inspected by their own retained keys; a found or
-unavailable peer stops recovery, while an absent peer is not treated as an
+unavailable peer stops recovery, while absence is proved only after every
+registered host is inspectable and is not treated as an
 accepted execution. A repeated recovery that finds a session returns the
 existing link and cannot create a second session. This later operator action is
 outside this packet and must not be performed while the current cause is

@@ -38,6 +38,7 @@ from drover.server.work_queue.service import (
     WorkDenied,
     WorkService,
     identity,
+    verification_identity,
 )
 from drover.server.work_queue.store import WorkStore
 
@@ -415,6 +416,79 @@ def _install_github_recovery_profile(service, bridge, provider):
     return scope
 
 
+def _retain_sessionless_recovery_work_intent(
+    service, bridge, provider, monkeypatch, request_key
+):
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+    run_key = identity(service.config.workspace_id, "launch", 866, request_key, "work")
+    original_create = bridge.collector.proxy_create_harness_session
+
+    def lost_reply(host, payload):
+        return 503, '{"error":"reply lost"}'
+
+    monkeypatch.setattr(bridge.collector, "proxy_create_harness_session", lost_reply)
+    with pytest.raises(WorkDenied, match="launch uncertain"):
+        service.launch(
+            "launch",
+            866,
+            request_key,
+            5,
+            actor=WorkActor("control:operator", "nix"),
+        )
+    monkeypatch.setattr(
+        bridge.collector, "proxy_create_harness_session", original_create
+    )
+    return run_key
+
+
+def _retain_sessionless_recovery_peer(
+    service, bridge, provider, request_key, *, run_role="work"
+):
+    run_key = identity(
+        service.config.workspace_id, "launch", 866, request_key, run_role
+    )
+    service.store.intent(
+        "control:queue-execution",
+        REF,
+        "launch",
+        run_key,
+        run_role,
+        0,
+        "goal:launch",
+    )
+    binding = bridge.prepare_work_coordinator_binding(
+        run_key,
+        run_role,
+        REF,
+        "launch",
+        authority={
+            "labels": provider.item["operator_authority_labels"],
+            "local_candidate_number": 866,
+        },
+    )
+    service.store.bind_work_coordinator_launch(run_key, binding)
+    return run_key
+
+
+def _recover_args(run_key):
+    return {"goal_id": "launch", "number": 866, "run_key": run_key, "estimated_cost": 5}
+
+
+def _recovery_actor():
+    return WorkActor("control:queue-execution", "nix")
+
+
+def _register_unusable_recovery_host(registry):
+    registry.register_host(
+        host_id="offline-recovery-host",
+        display_name="Offline recovery host",
+        kind="linux",
+        connection_kind="relay",
+        capabilities={"harnesses": []},
+        status="offline",
+    )
+
+
 def test_exact_github_recovery_retries_signed_sessionless_intent_once(
     launch_path, monkeypatch
 ):
@@ -581,6 +655,150 @@ def test_github_recovery_rejects_unknown_or_no_longer_current_intents(
         service.call("recover", args, WorkActor("control:queue-execution", "nix"))
     assert service.store.links(run_key=run_key)[0]["session_id"] is None
     assert bridge.resolve(run_key) is None
+
+
+def test_github_recovery_refuses_uninspectable_target_or_peer(launch_path, monkeypatch):
+    service, bridge, registry, provider, harnessd = launch_path
+    _install_github_recovery_profile(service, bridge, provider)
+    target_key = _retain_sessionless_recovery_work_intent(
+        service, bridge, provider, monkeypatch, "offline-target"
+    )
+    peer_key = _retain_sessionless_recovery_peer(
+        service, bridge, provider, "offline-peer"
+    )
+    _register_unusable_recovery_host(registry)
+
+    with pytest.raises(WorkDenied, match="harness inspection unavailable"):
+        service.call("recover", _recover_args(target_key), _recovery_actor())
+    with pytest.raises(WorkDenied, match="harness inspection unavailable"):
+        bridge.resolve(peer_key, strict_absence=True)
+
+    target = service.store.links(run_key=target_key)[0]
+    peer = service.store.links(run_key=peer_key)[0]
+    assert target["session_id"] is None
+    assert target["failure_count"] == 0
+    assert peer["session_id"] is None
+    assert peer["failure_count"] == 0
+    assert harnessd.requests == []
+
+
+def test_github_recovery_refuses_found_peer(launch_path, monkeypatch):
+    service, bridge, _registry, provider, harnessd = launch_path
+    _install_github_recovery_profile(service, bridge, provider)
+    target_key = _retain_sessionless_recovery_work_intent(
+        service, bridge, provider, monkeypatch, "found-peer-target"
+    )
+    peer_key = _retain_sessionless_recovery_peer(
+        service, bridge, provider, "found-peer", run_role="verify"
+    )
+    harnessd.sessions["peer-session"] = {
+        "session_id": "peer-session",
+        "client_session_id": peer_key,
+        "harness": "codex",
+        "mode": "structured",
+        "status": "running",
+        "cwd": "/repo/drover",
+    }
+
+    with pytest.raises(WorkDenied, match="existing execution requires inspection"):
+        service.call("recover", _recover_args(target_key), _recovery_actor())
+    assert service.store.links(run_key=target_key)[0]["session_id"] is None
+    assert service.store.links(run_key=peer_key)[0]["session_id"] is None
+    assert harnessd.requests == []
+
+
+def test_github_recovery_refuses_unresolvable_persisted_session(
+    launch_path, monkeypatch
+):
+    service, bridge, _registry, provider, harnessd = launch_path
+    _install_github_recovery_profile(service, bridge, provider)
+    unresolvable_key = _retain_sessionless_recovery_work_intent(
+        service, bridge, provider, monkeypatch, "persisted-missing-session"
+    )
+    service.store.associate(unresolvable_key, "missing-retained-session")
+    with pytest.raises(WorkDenied, match="persisted launch session is unavailable"):
+        service.call("recover", _recover_args(unresolvable_key), _recovery_actor())
+    assert (
+        service.store.links(run_key=unresolvable_key)[0]["session_id"]
+        == "missing-retained-session"
+    )
+    assert harnessd.requests == []
+
+
+def test_github_verify_recovery_requires_terminal_parent_and_current_checks(
+    launch_path, monkeypatch
+):
+    service, bridge, _registry, provider, harnessd = launch_path
+    scope = _install_github_recovery_profile(service, bridge, provider)
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+    provider.item["labels"] = [
+        {"name": "status:review"},
+        {"name": "agent:nix"},
+        {"name": "goal:launch"},
+    ]
+    source = provider.acceptance_source(REF)
+    parent_key = identity(
+        service.config.workspace_id, "launch", 866, "terminal-parent", "work"
+    )
+    service.store.intent(
+        "control:operator", REF, "launch", parent_key, "work", 0, "goal:launch"
+    )
+    service.store.associate(parent_key, "terminal-parent-session")
+    _request_key, verify_key = verification_identity(
+        service.config.workspace_id, "launch", 866, parent_key, source
+    )
+    service.store.intent(
+        "control:operator", REF, "launch", verify_key, "verify", 0, "goal:launch"
+    )
+    binding = bridge.prepare_work_coordinator_binding(
+        verify_key,
+        "verify",
+        REF,
+        "launch",
+        authority={
+            "labels": provider.item["operator_authority_labels"],
+            "local_candidate_number": 866,
+        },
+    )
+    service.store.bind_work_coordinator_launch(verify_key, binding)
+    monkeypatch.setattr(bridge, "terminal_work_done", lambda key: False)
+    monkeypatch.setattr(
+        provider, "exact_head_check_state", lambda head, branch: "green", raising=False
+    )
+
+    with pytest.raises(WorkDenied, match="parent is not terminal"):
+        service.call("recover", _recover_args(verify_key), _recovery_actor())
+    assert harnessd.requests == []
+
+    monkeypatch.setattr(bridge, "terminal_work_done", lambda key: key == parent_key)
+    monkeypatch.setattr(
+        provider, "exact_head_check_state", lambda head, branch: "pending"
+    )
+    with pytest.raises(WorkDenied, match="required checks are not green"):
+        service.call("recover", _recover_args(verify_key), _recovery_actor())
+    monkeypatch.setattr(
+        provider, "exact_head_check_state", lambda head, branch: "failed"
+    )
+    with pytest.raises(WorkDenied, match="required checks are not green"):
+        service.call("recover", _recover_args(verify_key), _recovery_actor())
+    assert harnessd.requests == []
+
+    provider.acceptance_source = lambda _ref: {
+        **source,
+        "profile": "0" * 64,
+        "repo": scope.repo,
+    }
+    monkeypatch.setattr(
+        provider, "exact_head_check_state", lambda head, branch: "green"
+    )
+    with pytest.raises(WorkDenied, match="source changed"):
+        service.call("recover", _recover_args(verify_key), _recovery_actor())
+    provider.acceptance_source = lambda _ref: source
+
+    recovered = service.call("recover", _recover_args(verify_key), _recovery_actor())
+    assert recovered["run_key"] == verify_key
+    assert recovered["session_id"] == "stub-session-1"
+    assert len(harnessd.requests) == 1
 
 
 def test_serialized_launch_defers_before_daemon_create_until_terminal_ack(

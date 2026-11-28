@@ -32,7 +32,7 @@ class HarnessBridge:
         self.config = config
         self.registry = HarnessRegistry(collector.duckdb_path)
 
-    def resolve(self, run_key):
+    def resolve(self, run_key, *, strict_absence=False):
         session = self.registry.session_by_client_id(run_key)
         if session is not None:
             # The hub registry can lag a terminal daemon transition across a
@@ -72,9 +72,19 @@ class HarnessBridge:
             return session
         # A response may have been lost before the control registry was synced.
         # Read each reachable daemon, never replay POST to discover the outcome.
+        # Recovery uses strict absence: an offline registered host may still
+        # hold this client ID, so it cannot justify another create. Ordinary
+        # launch keeps the established reachable-host behavior.
         inspection_unavailable = False
         for host in self.registry.list_hosts():
             if not host.liveness().usable:
+                if strict_absence:
+                    log.warning(
+                        "harness inspection unavailable host_id=%s liveness=%s",
+                        host.host_id,
+                        host.liveness().state,
+                    )
+                    inspection_unavailable = True
                 continue
             status, body = self.collector._harness_request(
                 host,
