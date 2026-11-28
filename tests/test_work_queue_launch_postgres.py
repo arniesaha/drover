@@ -25,7 +25,11 @@ from drover.server.harness.work_coordinator import (
     parse_unverified_work_coordinator_continuity,
 )
 from drover.server.metrics import MetricsCollector
-from drover.server.work_queue.config import WorkQueueConfig
+from drover.server.work_queue.config import (
+    GitHubAcceptanceProfile,
+    GoalScope,
+    WorkQueueConfig,
+)
 from drover.server.work_queue.provider import ItemRef
 from drover.server.work_queue.reconciler import QueueExecutionWorker
 from drover.server.work_queue.runtime import HarnessBridge
@@ -380,6 +384,171 @@ def test_serialized_sessionless_same_key_retry_recreates_without_failure_count(
     assert recovered["session_id"] == "stub-session-1"
     assert recovered["failure_count"] == 0
     assert len(harnessd.requests) == 1
+
+
+def _install_github_recovery_profile(service, bridge, provider):
+    profile = {
+        "pull_number": 9,
+        "criteria": "The isolated recovery journey succeeds.",
+        "instructions": "Run the reviewed recovery journey in isolation.",
+        "behavioral_check": "recovery-journey",
+        "app_id": 42,
+        "review_mode": "independent_check",
+        "amendment_record": "Initial reviewed recovery profile.",
+    }
+    revision = GitHubAcceptanceProfile.model_validate(profile).revision
+    config = service.config.goals[0].model_dump()
+    config["github_acceptance_profiles"] = {"866": profile}
+    config["github_event_delivery_profiles"] = {"866": revision}
+    config["credential"]["capabilities"] += ["pulls_read", "checks_read"]
+    scope = GoalScope.model_validate(config)
+    service.config = service.config.model_copy(update={"goals": [scope]})
+    bridge.config = service.config
+    provider.scope = scope
+    provider.acceptance_source = lambda _ref: {
+        "profile": scope.github_acceptance_profiles["866"].revision,
+        "head": "a" * 40,
+        "branch": "main",
+        "pull": 9,
+        "repo": scope.repo,
+    }
+    return scope
+
+
+def test_exact_github_recovery_retries_signed_sessionless_intent_once(
+    launch_path, monkeypatch
+):
+    """Recovery keeps the original row/key and never repeats a found session."""
+    service, bridge, _registry, provider, harnessd = launch_path
+    _install_github_recovery_profile(service, bridge, provider)
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+    original_create = bridge.collector.proxy_create_harness_session
+    request_key = "operator-key-retained-only-in-run-key"
+    run_key = identity(service.config.workspace_id, "launch", 866, request_key, "work")
+
+    def lost_reply(host, payload):
+        return 503, '{"error":"reply lost"}'
+
+    monkeypatch.setattr(bridge.collector, "proxy_create_harness_session", lost_reply)
+    with pytest.raises(WorkDenied, match="launch uncertain"):
+        service.launch(
+            "launch",
+            866,
+            request_key,
+            5,
+            actor=WorkActor("control:operator", "nix"),
+        )
+    retained = service.store.links(run_key=run_key)[0]
+    assert retained["session_id"] is None
+    assert retained["actor_principal"] == "control:operator"
+    assert (
+        json.loads(retained["work_coordinator_binding_json"])[
+            "github_event_delivery_profile_revision"
+        ]
+        == service.config.goals[0].github_acceptance_profiles["866"].revision
+    )
+    assert bridge.resolve(run_key) is None
+
+    monkeypatch.setattr(
+        bridge.collector, "proxy_create_harness_session", original_create
+    )
+    recovered = service.call(
+        "recover",
+        {"goal_id": "launch", "number": 866, "run_key": run_key, "estimated_cost": 5},
+        WorkActor("control:queue-execution", "nix"),
+    )
+
+    assert recovered["run_key"] == run_key
+    assert recovered["session_id"] == "stub-session-1"
+    assert recovered["actor_principal"] == "control:operator"
+    assert recovered["failure_count"] == 0
+    assert len(harnessd.requests) == 1
+    assert (
+        service.call(
+            "recover",
+            {
+                "goal_id": "launch",
+                "number": 866,
+                "run_key": run_key,
+                "estimated_cost": 5,
+            },
+            WorkActor("control:queue-execution", "nix"),
+        )["id"]
+        == recovered["id"]
+    )
+    assert len(harnessd.requests) == 1
+
+
+def test_github_recovery_rejects_unknown_or_no_longer_current_intents(
+    launch_path, monkeypatch
+):
+    service, bridge, _registry, provider, _harnessd = launch_path
+    scope = _install_github_recovery_profile(service, bridge, provider)
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+    request_key = "recovery-rejections"
+    run_key = identity(service.config.workspace_id, "launch", 866, request_key, "work")
+
+    def lost_reply(host, payload):
+        return 503, '{"error":"reply lost"}'
+
+    monkeypatch.setattr(bridge.collector, "proxy_create_harness_session", lost_reply)
+    with pytest.raises(WorkDenied, match="launch uncertain"):
+        service.launch(
+            "launch",
+            866,
+            request_key,
+            5,
+            actor=WorkActor("control:operator", "nix"),
+        )
+    args = {"goal_id": "launch", "number": 866, "run_key": run_key, "estimated_cost": 5}
+    with pytest.raises(PermissionError, match="exact persisted intent"):
+        service.call(
+            "recover",
+            {**args, "run_key": "not-the-retained-key"},
+            WorkActor("control:queue-execution", "nix"),
+        )
+    with pytest.raises(PermissionError, match="exact persisted intent"):
+        service.call(
+            "recover",
+            {**args, "number": 867},
+            WorkActor("control:queue-execution", "nix"),
+        )
+    with pytest.raises(PermissionError, match="coordinator required"):
+        service.call("recover", args, WorkActor("credential:worker", "worker"))
+
+    provider.acceptance_source = lambda _ref: {
+        "profile": "0" * 64,
+        "head": "a" * 40,
+        "branch": "main",
+        "pull": 9,
+        "repo": scope.repo,
+    }
+    with pytest.raises(WorkDenied, match="source changed"):
+        service.call("recover", args, WorkActor("control:queue-execution", "nix"))
+    provider.acceptance_source = lambda _ref: {
+        "profile": scope.github_acceptance_profiles["866"].revision,
+        "head": "a" * 40,
+        "branch": "main",
+        "pull": 9,
+        "repo": scope.repo,
+    }
+    with service.store.connection() as con:
+        con.execute(
+            "UPDATE execution_links SET work_coordinator_binding_json = ? WHERE run_key = ?",
+            ["{}", run_key],
+        )
+    with pytest.raises(WorkDenied, match="binding is no longer current"):
+        service.call("recover", args, WorkActor("control:queue-execution", "nix"))
+
+    service.config = service.config.model_copy(
+        update={
+            "goals": [scope.model_copy(update={"github_event_delivery_profiles": {}})]
+        }
+    )
+    with pytest.raises(PermissionError, match="recovery is not installed"):
+        service.call("recover", args, WorkActor("control:queue-execution", "nix"))
+    assert service.store.links(run_key=run_key)[0]["session_id"] is None
+    assert bridge.resolve(run_key) is None
 
 
 def test_serialized_launch_defers_before_daemon_create_until_terminal_ack(

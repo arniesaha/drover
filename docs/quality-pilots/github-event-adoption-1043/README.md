@@ -266,17 +266,25 @@ launch, verification, close, or configuration mutation has occurred here.
 
 ### Sessionless launch-intent recovery
 
-If `POST /work/launch` returns `harness launch uncertain`, do not post it
-again, relabel the issue, or use `link` as a discovery operation. Read the
+If `POST /work/launch` returns `harness launch uncertain`, do not retry
+`/work/launch`, relabel the issue, or use `link` as a discovery operation. Read the
 retained run key from `GET /work/get?goal_id=github-event-adoption-1043&number=1043`.
 The persisted link is the durable intent. The coordinator's internal recovery
 path performs a read-only harness lookup for that exact `client_session_id`
 before it can associate any session; the lookup itself never issues a create.
 For this integration-serialized binding, if that lookup finds neither a
-session nor a continuity run, a same-request-key re-POST re-creates immediately.
-It is not orphan-window gated or failure-counted. Do not re-POST until the
-owner has installed a harness runtime that passes the compatibility probe, then
-re-POST once with the same `request_key`. That later operator action is outside
+session nor a continuity run, the installed exact-profile recovery route can
+re-create from the retained link without the original caller key. It is not
+orphan-window gated or failure-counted. Do not attempt recovery until the owner
+has installed a harness runtime that passes the compatibility probe. Then, using
+the retained work `run_key` from `GET /work/get`, the coordinator may send one
+`POST /work/recover` with
+`{"goal_id":"github-event-adoption-1043","number":1043,"run_key":"<retained-run-key>","estimated_cost":1}`.
+It reads the configured provider source and each usable host first; a found
+session is associated to that same link, while unavailable, changed-profile,
+source, signature, capacity, serialization, or duplicate-execution facts stop
+without a create. A repeated recovery that finds a session returns the existing
+link and cannot create a second session. This later operator action is outside
 this packet and must not be performed while the current cause is unresolved.
 
 `status:review` is verifier-only and is reached only after the work agent's

@@ -1729,6 +1729,7 @@ class _MetricsHandler(BaseHTTPRequestHandler):
             return
         if path in {
             "/work/launch",
+            "/work/recover",
             "/work/link",
             "/work/bind_existing",
             "/work/update",
