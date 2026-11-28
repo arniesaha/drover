@@ -277,7 +277,7 @@ retained link without the original caller key only when its signed binding
 records the original daemon host and harness. It is not orphan-window gated or
 failure-counted. The two retained #1043 sessionless links predate that field,
 so neither `POST /work/recover` nor a historical same-key `POST /work/launch`
-may inspect, associate, or create for them—even if a daemon later reports the
+may inspect, associate, or create for them, even if a daemon later reports the
 same client key. Current routing, a default host, or a narrowed profile cannot
 prove the original target. A legacy sessionless peer also blocks recovery of an
 otherwise target-bound link. Do not attempt recovery until the owner has
