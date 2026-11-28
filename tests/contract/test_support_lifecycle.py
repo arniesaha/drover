@@ -61,11 +61,9 @@ def test_fixture_server_waits_for_an_inflight_request_before_shutdown():
             timeout=5
         ), "server shutdown did not reach server_close"
         assert request_threads[0].is_alive()
-        assert hasattr(
-            server._threads, "__iter__"
-        ), "server_close must retain the active request for joining"
-        assert tuple(server._threads) == (request_threads[0],)
-        assert not close_returned.is_set()
+        assert not close_returned.wait(
+            timeout=0.5
+        ), "server_close must block on the held request"
         release.set()
         stopper.join(timeout=5)
         assert stopped.is_set()
