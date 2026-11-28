@@ -74,9 +74,12 @@ first, and either associates that same discovered session or reuses the same
 signed sessionless intent for one guarded create. It preserves the original
 link, actor provenance, role, and run key; it cannot recover a foreign,
 unconfigured, unsigned, stale, unavailable, or already conflicting intent.
-Unlike ordinary launch's reachable-host lookup, recovery treats every
-registered unusable host as an unavailable absence proof and refuses to create
-until that host can be inspected.
+Recovery records the exact routed host and harness in the signed intent before
+the daemon POST. It treats an unavailable recorded target as an unavailable
+absence proof and refuses to create until that target can be inspected; an
+unrelated registered host cannot have received the retained client key. A
+legacy sessionless signed intent without this target remains inspection-only:
+current routing preferences cannot reconstruct where its original create went.
 
 `bind_existing` is a coordinator-only, exact-GitHub-pilot operation. It has
 only `goal_id` and `number`; reviewed server configuration, never its caller,

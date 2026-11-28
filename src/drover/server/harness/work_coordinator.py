@@ -49,6 +49,11 @@ class WorkCoordinatorContinuity:
     github_event_delivery_profile_revision: str | None = None
     # A hub-signed M2-only receipt handoff; never accepted from task text.
     m2_ack_pending: bool = False
+    # The exact daemon target selected before this signed envelope was
+    # persisted.  A sessionless recovery may inspect or retry only this pair;
+    # current routing preferences are not historical launch provenance.
+    dispatch_host_id: str | None = None
+    dispatch_harness: str | None = None
 
     @property
     def source_session_id(self) -> str:
@@ -122,6 +127,7 @@ def _parse_work_coordinator_continuity(
     committed_provenance_fields = {"committed_provenance"}
     github_event_delivery_fields = {"github_event_delivery_profile_revision"}
     m2_ack_pending_fields = {"m2_ack_pending"}
+    dispatch_target_fields = {"dispatch_host_id", "dispatch_harness"}
     if not isinstance(raw, Mapping) or not (
         base_fields
         <= set(raw)
@@ -132,6 +138,7 @@ def _parse_work_coordinator_continuity(
         | committed_provenance_fields
         | github_event_delivery_fields
         | m2_ack_pending_fields
+        | dispatch_target_fields
     ):
         raise FactoryObserverRequestError("invalid work coordinator continuity binding")
     signature = raw["binding_signature"]
@@ -169,6 +176,8 @@ def _parse_work_coordinator_continuity(
         "github_event_delivery_profile_revision"
     )
     m2_ack_pending = raw.get("m2_ack_pending", False)
+    dispatch_host_id = raw.get("dispatch_host_id")
+    dispatch_harness = raw.get("dispatch_harness")
     if not isinstance(committed_provenance, bool):
         raise FactoryObserverRequestError(
             "work continuity committed provenance is invalid"
@@ -179,6 +188,17 @@ def _parse_work_coordinator_continuity(
         raise FactoryObserverRequestError("GitHub event delivery binding is invalid")
     if not isinstance(m2_ack_pending, bool):
         raise FactoryObserverRequestError("work continuity M2 handoff is invalid")
+    if (dispatch_host_id is None) != (dispatch_harness is None):
+        raise FactoryObserverRequestError("work continuity dispatch target is invalid")
+    if dispatch_host_id is not None and (
+        not isinstance(dispatch_host_id, str)
+        or not dispatch_host_id.strip()
+        or len(dispatch_host_id) > 191
+        or not isinstance(dispatch_harness, str)
+        or not dispatch_harness.strip()
+        or len(dispatch_harness) > 64
+    ):
+        raise FactoryObserverRequestError("work continuity dispatch target is invalid")
     if m2_ack_pending and (goal_id is None or item_number is None):
         raise FactoryObserverRequestError(
             "work continuity M2 handoff requires item binding"
@@ -261,6 +281,8 @@ def _parse_work_coordinator_continuity(
             committed_provenance,
             github_event_delivery_profile_revision,
             m2_ack_pending,
+            dispatch_host_id,
+            dispatch_harness,
         ),
         normalized,
         unsigned,

@@ -296,18 +296,20 @@ whether the retained link was associated. A null session is not a denial
 record; retain any correlated server response before deciding on a later,
 separately authorized recovery action.
 
-It reads the configured provider source and every registered host's
-availability first; a found session is associated to that same link, while an
-unusable or unavailable host, changed-profile,
-source, signature, capacity, serialization, or duplicate-execution facts stop
-without a create. Other sessionless links for the same item are preserved as
-audit history and are read-inspected by their own retained keys; a found or
-unavailable peer stops recovery, while absence is proved only after every
-registered host is inspectable and is not treated as an
-accepted execution. A repeated recovery that finds a session returns the
-existing link and cannot create a second session. This later operator action is
-outside this packet and must not be performed while the current cause is
-unresolved.
+For newly created intents, the signed binding records the exact routed host and
+harness before the daemon POST. Recovery reads the configured provider source
+and only that retained target's availability; an unrelated offline fleet host
+cannot have received this client key. A found session is associated to the same
+link, while an unavailable retained target, changed-profile, source,
+signature, capacity, serialization, or duplicate-execution fact stops without
+a create. Other sessionless links for the same item are preserved as audit
+history and are read-inspected only at each link's own signed target; a found
+or unavailable peer stops recovery. A legacy sessionless link without a signed
+target is deliberately not recoverable: current routing, a default host, or a
+narrowed profile cannot reconstruct historical dispatch provenance. A repeated
+recovery that finds a session returns the existing link and cannot create a
+second session. This later operator action is outside this packet and must not
+be performed while the current cause is unresolved.
 
 `status:review` is verifier-only and is reached only after the work agent's
 in-turn deferred completion and current CI continuation. It is never the label

@@ -23,6 +23,7 @@ from drover.server.harness.factory_observer import FactoryObserverRequestError
 from drover.server.harness.registry import HarnessRegistry
 from drover.server.harness.work_coordinator import (
     parse_unverified_work_coordinator_continuity,
+    sign_work_coordinator_continuity,
 )
 from drover.server.metrics import MetricsCollector
 from drover.server.work_queue.config import (
@@ -465,6 +466,7 @@ def _retain_sessionless_recovery_peer(
             "labels": provider.item["operator_authority_labels"],
             "local_candidate_number": 866,
         },
+        dispatch_target=next(iter(bridge.eligible("launch"))),
     )
     service.store.bind_work_coordinator_launch(run_key, binding)
     return run_key
@@ -521,6 +523,10 @@ def test_exact_github_recovery_retries_signed_sessionless_intent_once(
         ]
         == service.config.goals[0].github_acceptance_profiles["866"].revision
     )
+    assert (
+        json.loads(retained["work_coordinator_binding_json"])["dispatch_host_id"]
+        == "launch-host"
+    )
     assert bridge.resolve(run_key) is None
     automatic_key = identity(
         service.config.workspace_id,
@@ -547,6 +553,7 @@ def test_exact_github_recovery_retries_signed_sessionless_intent_once(
             "labels": provider.item["operator_authority_labels"],
             "local_candidate_number": 866,
         },
+        dispatch_target=next(iter(bridge.eligible("launch"))),
     )
     service.store.bind_work_coordinator_launch(automatic_key, automatic_binding)
     assert bridge.resolve(automatic_key) is None
@@ -638,13 +645,21 @@ def test_github_recovery_rejects_unknown_or_no_longer_current_intents(
         "pull": 9,
         "repo": scope.repo,
     }
+    original_binding = service.store.links(run_key=run_key)[0][
+        "work_coordinator_binding_json"
+    ]
     with service.store.connection() as con:
         con.execute(
             "UPDATE execution_links SET work_coordinator_binding_json = ? WHERE run_key = ?",
             ["{}", run_key],
         )
-    with pytest.raises(WorkDenied, match="binding is no longer current"):
+    with pytest.raises(WorkDenied, match="binding is invalid"):
         service.call("recover", args, WorkActor("control:queue-execution", "nix"))
+    with service.store.connection() as con:
+        con.execute(
+            "UPDATE execution_links SET work_coordinator_binding_json = ? WHERE run_key = ?",
+            [original_binding, run_key],
+        )
 
     service.config = service.config.model_copy(
         update={
@@ -657,7 +672,7 @@ def test_github_recovery_rejects_unknown_or_no_longer_current_intents(
     assert bridge.resolve(run_key) is None
 
 
-def test_github_recovery_refuses_uninspectable_target_or_peer(launch_path, monkeypatch):
+def test_github_recovery_ignores_unrelated_offline_host(launch_path, monkeypatch):
     service, bridge, registry, provider, harnessd = launch_path
     _install_github_recovery_profile(service, bridge, provider)
     target_key = _retain_sessionless_recovery_work_intent(
@@ -668,17 +683,104 @@ def test_github_recovery_refuses_uninspectable_target_or_peer(launch_path, monke
     )
     _register_unusable_recovery_host(registry)
 
-    with pytest.raises(WorkDenied, match="harness inspection unavailable"):
-        service.call("recover", _recover_args(target_key), _recovery_actor())
-    with pytest.raises(WorkDenied, match="harness inspection unavailable"):
-        bridge.resolve(peer_key, strict_absence=True)
+    recovered = service.call("recover", _recover_args(target_key), _recovery_actor())
 
     target = service.store.links(run_key=target_key)[0]
     peer = service.store.links(run_key=peer_key)[0]
-    assert target["session_id"] is None
+    assert recovered["id"] == target["id"]
+    assert target["session_id"] == "stub-session-1"
     assert target["failure_count"] == 0
     assert peer["session_id"] is None
     assert peer["failure_count"] == 0
+    assert len(harnessd.requests) == 1
+
+
+def test_github_recovery_refuses_offline_signed_target(launch_path, monkeypatch):
+    service, bridge, registry, provider, harnessd = launch_path
+    _install_github_recovery_profile(service, bridge, provider)
+    target_key = _retain_sessionless_recovery_work_intent(
+        service, bridge, provider, monkeypatch, "offline-signed-target"
+    )
+    target = next(
+        host for host in registry.list_hosts() if host.host_id == "launch-host"
+    )
+    registry.register_host(
+        host_id=target.host_id,
+        display_name=target.display_name,
+        kind=target.kind,
+        local_url=target.local_url,
+        tailscale_url=target.tailscale_url,
+        connection_kind=target.connection_kind,
+        capabilities=target.capabilities,
+        status="offline",
+    )
+
+    with pytest.raises(WorkDenied, match="harness inspection unavailable"):
+        service.call("recover", _recover_args(target_key), _recovery_actor())
+
+    assert service.store.links(run_key=target_key)[0]["session_id"] is None
+    assert harnessd.requests == []
+
+
+def test_github_recovery_associates_lost_reply_from_its_signed_target(
+    launch_path, monkeypatch
+):
+    service, bridge, _registry, provider, harnessd = launch_path
+    _install_github_recovery_profile(service, bridge, provider)
+    target_key = _retain_sessionless_recovery_work_intent(
+        service, bridge, provider, monkeypatch, "signed-target-lost-reply"
+    )
+    binding = json.loads(
+        service.store.links(run_key=target_key)[0]["work_coordinator_binding_json"]
+    )
+    harnessd.sessions["original-target-session"] = {
+        "session_id": "original-target-session",
+        "client_session_id": target_key,
+        "harness": binding["dispatch_harness"],
+        "mode": "structured",
+        "status": "running",
+        "cwd": "/repo/drover",
+    }
+
+    recovered = service.call("recover", _recover_args(target_key), _recovery_actor())
+
+    assert recovered["session_id"] == "original-target-session"
+    assert harnessd.requests == []
+
+
+@pytest.mark.parametrize("change", ["missing", "unknown"])
+def test_github_recovery_refuses_unbound_or_changed_signed_target(
+    launch_path, monkeypatch, change
+):
+    service, bridge, _registry, provider, harnessd = launch_path
+    _install_github_recovery_profile(service, bridge, provider)
+    target_key = _retain_sessionless_recovery_work_intent(
+        service, bridge, provider, monkeypatch, "target-" + change
+    )
+    binding = json.loads(
+        service.store.links(run_key=target_key)[0]["work_coordinator_binding_json"]
+    )
+    binding.pop("binding_signature")
+    if change == "missing":
+        binding.pop("dispatch_host_id")
+        binding.pop("dispatch_harness")
+        reason = "persisted launch target is not bound"
+    else:
+        binding["dispatch_host_id"] = "different-host"
+        reason = "persisted launch target is unavailable"
+    binding["binding_signature"] = sign_work_coordinator_continuity(
+        binding, bridge.collector.work_coordinator_continuity_secret
+    )
+    with service.store.connection() as con:
+        con.execute(
+            "UPDATE execution_links SET work_coordinator_binding_json = ? WHERE run_key = ?",
+            [json.dumps(binding, sort_keys=True, separators=(",", ":")), target_key],
+        )
+
+    with pytest.raises(WorkDenied, match=reason):
+        service.call("recover", _recover_args(target_key), _recovery_actor())
+
+    assert service.store.links(run_key=target_key)[0]["session_id"] is None
     assert harnessd.requests == []
 
 
@@ -759,6 +861,7 @@ def test_github_verify_recovery_requires_terminal_parent_and_current_checks(
             "labels": provider.item["operator_authority_labels"],
             "local_candidate_number": 866,
         },
+        dispatch_target=next(iter(bridge.eligible("launch"))),
     )
     service.store.bind_work_coordinator_launch(verify_key, binding)
     monkeypatch.setattr(bridge, "terminal_work_done", lambda key: False)
