@@ -456,6 +456,8 @@ class WorkService:
             self.config.workspace_id, goal_id, number, request_key, run_role
         )
         deferred_binding = None
+        deferred_dispatch_target = None
+        preflight_ran = False
         preflight = getattr(self.harness, "reserve_work_coordinator_launch", None)
         scope = next(g for g in self.config.goals if g.goal_id == goal_id)
         existing = self.store.links(run_key=run_key)
@@ -505,6 +507,13 @@ class WorkService:
                         )
                         if dispatch_target not in self.harness.eligible(goal_id):
                             raise WorkDenied("persisted launch target is unavailable")
+                        # Keep this immutable envelope and target through a
+                        # stale same-key retry even when its preflight does
+                        # not reserve integration serialization (for example,
+                        # a verifier). It must never be rebuilt from current
+                        # routing after this exact-host inspection.
+                        deferred_binding = candidate_binding
+                        deferred_dispatch_target = dispatch_target
                         session = self.harness.resolve(
                             run_key,
                             strict_absence=True,
@@ -521,8 +530,18 @@ class WorkService:
                     # a released matching reservation lets this exact intent
                     # proceed without creating an orphan session.
                     if candidate_binding is not None and callable(preflight):
-                        if preflight(candidate_binding):
-                            deferred_binding = candidate_binding
+                        preflight_reserved = preflight(candidate_binding)
+                        # A target-bound event retry must not issue a second
+                        # preflight or regenerate authority after this read,
+                        # including verify/nonserialized paths that return
+                        # False. Ordinary legacy intents retain their former
+                        # false-preflight behavior.
+                        if deferred_binding is not None:
+                            preflight_ran = True
+                        if preflight_reserved:
+                            if deferred_binding is None:
+                                deferred_binding = candidate_binding
+                            preflight_ran = True
                             existing = []
                     if existing:
                         if not stale_sessionless_intent(
@@ -559,8 +578,8 @@ class WorkService:
             "expected_effect_artifact": item.get("expected_effect_artifact"),
         }
         binding = deferred_binding
-        dispatch_target = None
-        if binding is not None:
+        dispatch_target = deferred_dispatch_target
+        if binding is not None and dispatch_target is None:
             target_reader = getattr(self.harness, "dispatch_target", None)
             if callable(target_reader):
                 dispatch_target = target_reader(run_key, binding)
@@ -581,7 +600,7 @@ class WorkService:
             actor=actor,
             binding=binding,
             preflight=preflight,
-            preflight_needed=deferred_binding is None,
+            preflight_needed=not preflight_ran,
             dispatch_target=dispatch_target,
         )
 

@@ -864,6 +864,203 @@ def test_same_key_non_event_legacy_intent_keeps_existing_compatibility(launch_pa
     assert len(harnessd.requests) == 1
 
 
+def test_same_key_nonserialized_event_work_retry_keeps_signed_target(
+    launch_path, monkeypatch
+):
+    """An event-profile work retry without serialization keeps its old route."""
+    service, bridge, registry, provider, harnessd = launch_path
+    scope = _install_github_recovery_profile(service, bridge, provider)
+    provider.item["operator_authority_labels"] = []
+    launch_host = next(
+        host for host in registry.list_hosts() if host.host_id == "launch-host"
+    )
+    registry.register_host(
+        host_id="other-host",
+        display_name="Other eligible host",
+        kind=launch_host.kind,
+        local_url=harnessd.url,
+        connection_kind=launch_host.connection_kind,
+        capabilities=launch_host.capabilities,
+        status="online",
+    )
+    scope = scope.model_copy(
+        update={
+            "execution_cwds": {
+                **scope.execution_cwds,
+                "other-host": "/repo/other",
+            }
+        }
+    )
+    service.config = service.config.model_copy(update={"goals": [scope]})
+    bridge.config = service.config
+    request_key = "nonserialized-work-retry"
+    run_key = identity(service.config.workspace_id, "launch", 866, request_key, "work")
+    service.store.intent(
+        "control:operator", REF, "launch", run_key, "work", 0, "goal:launch"
+    )
+    binding = bridge.prepare_work_coordinator_binding(
+        run_key,
+        "work",
+        REF,
+        "launch",
+        authority={"labels": [], "local_candidate_number": 866},
+        dispatch_target=("launch-host", "codex"),
+    )
+    assert "delivery_role" not in binding
+    service.store.bind_work_coordinator_launch(run_key, binding)
+    with service.store.connection() as con:
+        con.execute(
+            "UPDATE execution_links SET created_at = now() - interval '11 minutes', updated_at = now() - interval '11 minutes' WHERE run_key = ?",
+            [run_key],
+        )
+    calls = []
+
+    def false_preflight(candidate):
+        calls.append(candidate)
+        return False
+
+    monkeypatch.setattr(bridge, "reserve_work_coordinator_launch", false_preflight)
+    monkeypatch.setattr(
+        "drover.server.work_queue.service.route",
+        lambda _accounts, _policy, _estimate, eligible: (
+            ("other-host", "codex")
+            if ("other-host", "codex") in eligible
+            else next(iter(eligible))
+        ),
+    )
+
+    retried = service.launch(
+        "launch",
+        866,
+        request_key,
+        5,
+        actor=WorkActor("control:operator", "nix"),
+    )
+
+    assert retried["session_id"] == "stub-session-1"
+    assert retried["failure_count"] == 1
+    assert len(calls) == 1
+    assert harnessd.requests[0]["cwd"] == "/repo/drover"
+    assert (
+        harnessd.requests[0]["work_coordinator_continuity"]
+        == json.loads(
+            service.store.links(run_key=run_key)[0]["work_coordinator_binding_json"]
+        )
+        == binding
+    )
+
+
+def test_same_key_event_verify_retry_keeps_signed_target_after_false_preflight(
+    launch_path, monkeypatch
+):
+    """A stale verifier retry cannot reroute after a non-reserving preflight."""
+    service, bridge, registry, provider, harnessd = launch_path
+    scope = _install_github_recovery_profile(service, bridge, provider)
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+    provider.item["labels"] = [
+        {"name": "status:review"},
+        {"name": "agent:nix"},
+        {"name": "goal:launch"},
+    ]
+    launch_host = next(
+        host for host in registry.list_hosts() if host.host_id == "launch-host"
+    )
+    registry.register_host(
+        host_id="other-host",
+        display_name="Other eligible host",
+        kind=launch_host.kind,
+        local_url=harnessd.url,
+        connection_kind=launch_host.connection_kind,
+        capabilities=launch_host.capabilities,
+        status="online",
+    )
+    scope = scope.model_copy(
+        update={
+            "execution_cwds": {
+                **scope.execution_cwds,
+                "other-host": "/repo/other",
+            }
+        }
+    )
+    service.config = service.config.model_copy(update={"goals": [scope]})
+    bridge.config = service.config
+    parent_key = identity(
+        service.config.workspace_id, "launch", 866, "verify-retry-parent", "work"
+    )
+    service.store.intent(
+        "control:operator", REF, "launch", parent_key, "work", 0, "goal:launch"
+    )
+    service.store.associate(parent_key, "terminal-parent-session")
+    request_key, verify_key = verification_identity(
+        service.config.workspace_id,
+        "launch",
+        866,
+        parent_key,
+        provider.acceptance_source(REF),
+    )
+    service.store.intent(
+        "control:operator", REF, "launch", verify_key, "verify", 0, "goal:launch"
+    )
+    binding = bridge.prepare_work_coordinator_binding(
+        verify_key,
+        "verify",
+        REF,
+        "launch",
+        authority={
+            "labels": provider.item["operator_authority_labels"],
+            "local_candidate_number": 866,
+        },
+        dispatch_target=("launch-host", "codex"),
+    )
+    service.store.bind_work_coordinator_launch(verify_key, binding)
+    with service.store.connection() as con:
+        con.execute(
+            "UPDATE execution_links SET created_at = now() - interval '11 minutes', updated_at = now() - interval '11 minutes' WHERE run_key = ?",
+            [verify_key],
+        )
+    calls = []
+
+    def false_preflight(candidate):
+        calls.append(candidate)
+        return False
+
+    monkeypatch.setattr(bridge, "reserve_work_coordinator_launch", false_preflight)
+    monkeypatch.setattr(
+        "drover.server.work_queue.service.route",
+        lambda _accounts, _policy, _estimate, eligible: (
+            (
+                "other-host",
+                "codex",
+            )
+            if ("other-host", "codex") in eligible
+            else next(iter(eligible))
+        ),
+    )
+
+    retried = service.launch(
+        "launch",
+        866,
+        request_key,
+        5,
+        actor=WorkActor("control:operator", "nix"),
+        run_role="verify",
+        parent_session_id="terminal-parent-session",
+        verified_terminal_parent=True,
+    )
+
+    assert retried["session_id"] == "stub-session-1"
+    assert len(calls) == 1
+    assert harnessd.requests[0]["harness"] == "codex"
+    assert harnessd.requests[0]["cwd"] == "/repo/drover"
+    assert (
+        harnessd.requests[0]["work_coordinator_continuity"]
+        == json.loads(
+            service.store.links(run_key=verify_key)[0]["work_coordinator_binding_json"]
+        )
+        == binding
+    )
+
+
 def test_github_recovery_refuses_offline_signed_target(launch_path, monkeypatch):
     service, bridge, registry, provider, harnessd = launch_path
     _install_github_recovery_profile(service, bridge, provider)
