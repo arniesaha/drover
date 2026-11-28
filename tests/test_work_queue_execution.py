@@ -184,6 +184,18 @@ def test_restart_resolves_committed_intent_without_relaunch(service):
     assert len(service.harness.calls) == 1
 
 
+def test_work_launch_requires_queued_status(service):
+    provider = service.providers["goal"]
+    provider.set_labels(None, ["goal:test", "status:review"])
+
+    with pytest.raises(ValueError, match="item not ready for this run role"):
+        launch(service)
+
+    assert not service.harness.calls
+    provider.set_labels(None, ["goal:test", "status:queued"])
+    assert launch(service)["run_role"] == "work"
+
+
 def test_uncertain_intent_blocks_even_a_different_request_key(service):
     service.harness.timeout = True
     with pytest.raises(TimeoutError):

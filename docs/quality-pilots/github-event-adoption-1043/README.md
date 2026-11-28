@@ -202,15 +202,25 @@ this packet.
    `bde283…`, distinct merged runtime `f68653…`), the installed profile
    revision and issue acceptance marker, and the protected-main required-check
    rules and exact current check IDs/conclusions. Read the issue labels and
-   stop unless the exact `goal:github-event-adoption-1043` and `status:review`
+   stop unless the exact `goal:github-event-adoption-1043` and `status:queued`
    labels are present. Then read the published behavioral check ID/App/external
    ID/output digest and poller health. Any unavailable, stale, wrong-source,
    failed, skipped or missing fact stops the task. A poller observation is not
    a verdict.
-2. With #1043 at `status:review`, create the distinct work using the supported
+2. Before launch, use the Python executable of the selected, already running
+   harnessd process to prove it understands the signed delivery field:
+   `python3 -I docs/quality-pilots/github-event-adoption-1043/verify-harness-continuity.py --harness-python /absolute/path/to/harnessd-python`.
+   This is a local parser capability probe: it creates no session and has no
+   access to the continuity secret. Stop if it fails. In particular, a harness
+   that rejects `github_event_delivery_profile_revision` must be upgraded by
+   the owner before any launch; do not remove that field from the hub's signed
+   binding.
+3. With #1043 at `status:queued`, create the distinct work using the supported
    coordinator request: `POST /work/launch` with
    `{"goal_id":"github-event-adoption-1043","number":1043,"request_key":"owner-recorded-unique-key","estimated_cost":1}`.
-   Preserve the returned work run key and its signed turn/session provenance.
+   On a successful launch, preserve the returned work run key and its signed
+   turn/session provenance. If the launch is uncertain, read the retained run
+   key from `GET /work/get` before making any recovery decision.
    While that bound work agent's structured turn is still running, the agent
    itself must use its stdio MCP tool
    `drover_work_update(action="complete")`. It carries the signed run key and
@@ -219,11 +229,11 @@ this packet.
    or if the work turn has already ended. `advance_deferred_completion` later
    requires the terminal work turn and current exact-head required CI before
    scheduling the distinct verifier.
-3. Let installed API polling observe the exact configured item; do not POST a
+4. Let installed API polling observe the exact configured item; do not POST a
    copied webhook payload and do not use a cron tick as a stage driver. Record
    the poller health counters, source/profile/head, required-check rollup, and
    resulting verifier run key. Confirm the verifier is distinct and terminal.
-4. While the distinct bound verifier's structured turn is still running, that
+5. While the distinct bound verifier's structured turn is still running, that
    verifier itself must use its stdio MCP tool
    `drover_work_update(action="verified", evidence_key="check-run:<published-id>")`.
    The bound MCP proxy also carries its fixed legacy compatibility booleans;
@@ -234,14 +244,14 @@ this packet.
    current source and evidence before it can retain the verified outcome, one
    close, native wake, owner epoch, action receipt/fingerprint and ACK
    correlations.
-5. Replay the real provider observation and repeat the exact verified request.
+6. Replay the real provider observation and repeat the exact verified request.
    Expect no second work/verifier pair, close, wake, receipt or ACK. For the
    owner-approved isolated crash exercise, stop only after the native receipt
    and before ACK, restart the owned component, and confirm reconciliation of
    the exact receipt rather than a repeated effect. Preserve stale head,
    revoked mapping, wrong App/check, failed check, failed verifier and
    unauthorized-owner negatives with no close or ACK.
-6. A cap-two overlap needs one separately authorized second isolated task and
+7. A cap-two overlap needs one separately authorized second isolated task and
    its own exact goal/mapping; it cannot borrow P1 or add an unreviewed mapping
    to this packet. Under the sole integration owner, record both fences and
    show the blocked task does not prevent the ready task from progressing.
@@ -253,3 +263,22 @@ If future #1043 retained sessions are used, first install their exact fresh
 turn IDs and profile/source revision through the owner configuration path, run
 `validate-private-config.py --require-binding`, then call that API. No binding,
 launch, verification, close, or configuration mutation has occurred here.
+
+### Sessionless launch-intent recovery
+
+If `POST /work/launch` returns `harness launch uncertain`, do not post it
+again, relabel the issue, or use `link` as a discovery operation. Read the
+retained run key from `GET /work/get?goal_id=github-event-adoption-1043&number=1043`.
+The persisted link is the durable intent. The coordinator's internal recovery
+path performs a read-only harness lookup for that exact `client_session_id`
+before it can associate any session; the lookup itself never issues a create.
+For this integration-serialized binding, if that lookup finds neither a
+session nor a continuity run, a same-request-key re-POST re-creates immediately.
+It is not orphan-window gated or failure-counted. Do not re-POST until the
+owner has installed a harness runtime that passes the compatibility probe, then
+re-POST once with the same `request_key`. That later operator action is outside
+this packet and must not be performed while the current cause is unresolved.
+
+`status:review` is verifier-only and is reached only after the work agent's
+in-turn deferred completion and current CI continuation. It is never the label
+for the initial work launch.

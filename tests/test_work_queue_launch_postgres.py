@@ -332,6 +332,56 @@ def test_ambiguous_create_recovers_only_the_precommitted_signed_binding(
     assert status["events"][0]["report"]["kind"] == "worker_started"
 
 
+def test_serialized_sessionless_same_key_retry_recreates_without_failure_count(
+    launch_path, monkeypatch
+):
+    """A signed integration intent retries immediately when no run was reserved."""
+    service, bridge, _registry, provider, harnessd = launch_path
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+    request_key = "serialized-sessionless-retry"
+    run_key = identity(service.config.workspace_id, "launch", 866, request_key, "work")
+    original_create = bridge.collector.proxy_create_harness_session
+
+    def lost_reply(host, payload):
+        return 503, '{"error":"reply lost"}'
+
+    monkeypatch.setattr(bridge.collector, "proxy_create_harness_session", lost_reply)
+    with pytest.raises(WorkDenied, match="launch uncertain"):
+        service.launch(
+            "launch",
+            866,
+            request_key,
+            5,
+            actor=WorkActor("control:queue-execution", "nix"),
+        )
+
+    link = service.store.links(run_key=run_key)[0]
+    assert link["session_id"] is None
+    assert link["failure_count"] == 0
+    binding = json.loads(link["work_coordinator_binding_json"])
+    assert binding["delivery_role"] == "integration_serialized"
+    assert bridge.resolve(run_key) is None
+    with pytest.raises(KeyError):
+        FactoryObserverContinuity(service.store.path).status("work-" + run_key)
+
+    monkeypatch.setattr(
+        bridge.collector, "proxy_create_harness_session", original_create
+    )
+    retried = service.launch(
+        "launch",
+        866,
+        request_key,
+        5,
+        actor=WorkActor("control:queue-execution", "nix"),
+    )
+
+    recovered = service.store.links(run_key=run_key)[0]
+    assert retried["run_key"] == run_key
+    assert recovered["session_id"] == "stub-session-1"
+    assert recovered["failure_count"] == 0
+    assert len(harnessd.requests) == 1
+
+
 def test_serialized_launch_defers_before_daemon_create_until_terminal_ack(
     launch_path,
 ):

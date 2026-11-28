@@ -109,6 +109,28 @@ def test_1043_live_driver_uses_bound_worker_mcp_for_deferred_stages(monkeypatch)
     )
 
 
+def test_1043_harness_compatibility_probe_requires_delivery_binding_support():
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(PACKET / "verify-harness-continuity.py"),
+            "--harness-python",
+            sys.executable,
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "compatible": True,
+        "profile_revision": GitHubAcceptanceProfile.model_validate(
+            json.loads((PACKET / "profile-candidate.json").read_text())
+        ).revision,
+    }
+
+
 def test_1043_private_projection_keeps_p1_unchanged_and_requires_fresh_binding(
     tmp_path,
 ):
