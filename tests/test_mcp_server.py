@@ -34,6 +34,7 @@ def test_server_registers_all_tools(tmp_path: Path) -> None:
         "drover_work_get",
         "drover_continuity_status",
         "drover_work_launch",
+        "drover_work_recover",
         "drover_work_link",
         "drover_work_bind_existing",
         "drover_work_update",
