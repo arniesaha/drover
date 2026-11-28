@@ -156,6 +156,21 @@ def build_mcp_server(
             ),
         )
 
+    @mutation_tool(path="/work/recover")
+    def drover_work_recover(
+        goal_id: str, number: int, run_key: str, estimated_cost: float
+    ) -> dict:
+        """Retry one exact signed sessionless GitHub launch intent."""
+        return work_call(
+            "recover",
+            dict(
+                goal_id=goal_id,
+                number=number,
+                run_key=run_key,
+                estimated_cost=estimated_cost,
+            ),
+        )
+
     @mutation_tool(path="/work/link")
     def drover_work_link(
         goal_id: str,

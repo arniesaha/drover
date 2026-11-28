@@ -9,7 +9,7 @@ triggers reject updates and deletes of audit history.
 
 The API owns one serialized `WorkService`. MCP forwards the verified caller's
 bearer credential to that API; analytics never launches or mutates locally.
-`drover_work_list/get/launch/link/bind_existing/update/question/decide` map to
+`drover_work_list/get/launch/recover/link/bind_existing/update/question/decide` map to
 `/work/<operation>`.
 List and get use GET; the other operations use POST. Read responses use the
 existing MCP row/text/byte bounds, admission and freshness envelope. HTTP reads
@@ -23,7 +23,7 @@ an authenticated `credential:<id>` to the coordinator role from that policy.
 The legacy operator bearer is identified as `control:operator` and also needs an
 explicit role mapping.
 
-**Who may launch.** `launch`, `link`, `bind_existing`, `update`, `question` and `decide` require the
+**Who may launch.** `launch`, `recover`, `link`, `bind_existing`, `update`, `question` and `decide` require the
 policy's coordinator role (`authority.coordinator`, `nix` in policy v1). An
 unmapped principal is a `worker` and gets a 403 `coordinator required`. The direct
 hub API call uses the legacy bearer (`control:operator`); the MCP
@@ -67,7 +67,16 @@ A launch intent commits before calling the harness with that key as
 response or restart, a nullable link resolves through the control registry or a
 read-only daemon lookup by key, including terminal sessions. Missing or
 unreachable outcomes remain inspectable and block relaunch. The daemon lookup
-never sends another launch request.
+never sends another launch request. `recover` is the sole exception for an
+installed exact GitHub delivery profile: it takes the retained `run_key`, never
+a caller key, reads the configured provider source and the eligible harness
+first, and either associates that same discovered session or reuses the same
+signed sessionless intent for one guarded create. It preserves the original
+link, actor provenance, role, and run key; it cannot recover a foreign,
+unconfigured, unsigned, stale, unavailable, or already conflicting intent.
+Unlike ordinary launch's reachable-host lookup, recovery treats every
+registered unusable host as an unavailable absence proof and refuses to create
+until that host can be inspected.
 
 `bind_existing` is a coordinator-only, exact-GitHub-pilot operation. It has
 only `goal_id` and `number`; reviewed server configuration, never its caller,

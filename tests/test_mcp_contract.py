@@ -64,6 +64,7 @@ def test_every_registered_read_enforces_caps(tmp_path, monkeypatch):
             "drover_work_" + operation
             for operation in (
                 "launch",
+                "recover",
                 "link",
                 "bind_existing",
                 "update",

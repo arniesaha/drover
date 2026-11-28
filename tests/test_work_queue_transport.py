@@ -241,6 +241,7 @@ def test_mcp_nine_tools_are_thin_control_proxies(
             "list",
             "get",
             "launch",
+            "recover",
             "link",
             "bind_existing",
             "update",

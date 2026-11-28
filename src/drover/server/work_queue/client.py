@@ -23,6 +23,7 @@ def control_call(url, headers, operation, args):
         "list",
         "get",
         "launch",
+        "recover",
         "link",
         "bind_existing",
         "update",

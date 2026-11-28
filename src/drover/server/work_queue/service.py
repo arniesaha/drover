@@ -239,6 +239,7 @@ class WorkService:
                 "list",
                 "get",
                 "launch",
+                "recover",
                 "link",
                 "bind_existing",
                 "update",
@@ -509,6 +510,71 @@ class WorkService:
                 self.status(provider, policy, ref, item, "running")
             if existing:
                 return row
+        scope = next(g for g in self.config.goals if g.goal_id == goal_id)
+        authority = {
+            "labels": item.get("operator_authority_labels", []),
+            "body": item.get("body"),
+            "local_candidate_number": number,
+            "local_candidate_cwd": scope.local_candidate_worktrees.get(str(number)),
+            "expected_effect_artifact": item.get("expected_effect_artifact"),
+        }
+        prepare_binding = getattr(
+            self.harness, "prepare_work_coordinator_binding", None
+        )
+        binding = deferred_binding or (
+            prepare_binding(run_key, run_role, ref, goal_id, authority=authority)
+            if callable(prepare_binding)
+            else None
+        )
+        return self._dispatch_launch_intent(
+            provider=provider,
+            policy=policy,
+            ref=ref,
+            item=item,
+            goal_id=goal_id,
+            number=number,
+            run_key=run_key,
+            request_key=request_key,
+            estimated_cost=estimated_cost,
+            run_role=run_role,
+            parent_session_id=parent_session_id,
+            verified_terminal_parent=verified_terminal_parent,
+            row=None,
+            actor=actor,
+            binding=binding,
+            preflight=preflight,
+            preflight_needed=deferred_binding is None,
+        )
+
+    def _dispatch_launch_intent(
+        self,
+        *,
+        provider,
+        policy,
+        ref,
+        item,
+        goal_id,
+        number,
+        run_key,
+        request_key,
+        estimated_cost,
+        run_role,
+        parent_session_id,
+        verified_terminal_parent,
+        row,
+        binding,
+        preflight,
+        preflight_needed,
+        actor=None,
+        inspected_sessionless_keys=frozenset(),
+    ):
+        """Route and dispatch one already-persisted launch intent.
+
+        Both initial launch and exact-link recovery reach this boundary only
+        after their immutable intent has been retained.  Keeping the current
+        provider, capacity, parent, and duplicate guards here prevents a
+        recovery route from becoming a weaker second launch mechanism.
+        """
         if item["state"] != "open":
             raise ValueError("closed item cannot launch")
         links = self.store.links(goal_id=goal_id, number=number)
@@ -550,6 +616,7 @@ class WorkService:
             link
             for link in self.harness.active(self.store.links())
             if link["run_key"] != run_key
+            and link["run_key"] not in inspected_sessionless_keys
         ]
         if (
             len(active) >= policy.capacity.workspace_workers
@@ -561,6 +628,7 @@ class WorkService:
         # so it keeps blocking a second execution of the same item.
         if any(
             l["run_key"] != run_key
+            and l["run_key"] not in inspected_sessionless_keys
             and l["goal_id"] == goal_id
             and l["item_number"] == number
             and not stale_sessionless_intent(
@@ -587,7 +655,6 @@ class WorkService:
         ):
             raise PermissionError("parent session outside workspace")
         scope = next(g for g in self.config.goals if g.goal_id == goal_id)
-        goal_ref = scope.goal_label or f"milestone:{scope.milestone}"
         authority = {
             "labels": item.get("operator_authority_labels", []),
             "body": item.get("body"),
@@ -595,20 +662,17 @@ class WorkService:
             "local_candidate_cwd": scope.local_candidate_worktrees.get(str(number)),
             "expected_effect_artifact": item.get("expected_effect_artifact"),
         }
-        prepare_binding = getattr(
-            self.harness, "prepare_work_coordinator_binding", None
-        )
-        binding = deferred_binding or (
-            prepare_binding(run_key, run_role, ref, goal_id, authority=authority)
-            if callable(prepare_binding)
-            else None
-        )
-        row = self.store.intent(
-            actor.principal, ref, goal_id, run_key, run_role, failures, goal_ref
-        )
+        if row is None:
+            if actor is None:
+                raise ValueError("launch actor required")
+            goal_ref = scope.goal_label or f"milestone:{scope.milestone}"
+            row = self.store.intent(
+                actor.principal, ref, goal_id, run_key, run_role, failures, goal_ref
+            )
+            if binding is not None:
+                binding = self.store.bind_work_coordinator_launch(run_key, binding)
         if binding is not None:
-            binding = self.store.bind_work_coordinator_launch(run_key, binding)
-            if not deferred_binding and callable(preflight):
+            if preflight_needed and callable(preflight):
                 preflight(binding)
         # The intent and, when applicable, its signed continuity envelope are
         # committed before this call. Any exception leaves them inspectable.
@@ -629,6 +693,160 @@ class WorkService:
         if run_role == "work":
             self.status(provider, policy, ref, item, "running")
         return linked
+
+    def recover(self, goal_id, number, run_key, estimated_cost, *, actor):
+        """Retry one exact signed GitHub launch intent without its caller key.
+
+        Recovery is deliberately narrower than ``launch``: only an installed
+        GitHub event-delivery profile may name an existing sessionless work or
+        verification row.  The original row, run key, actor provenance, and
+        signed envelope remain authoritative; this operation never creates a
+        replacement link or reconstructs authority from request text.
+        """
+        provider, policy, ref, item = self.item(goal_id, number)
+        self.coordinator(actor, policy)
+        run_key = code(run_key)
+        rows = self.store.links(run_key=run_key)
+        if (
+            len(rows) != 1
+            or rows[0]["goal_id"] != goal_id
+            or rows[0]["provider"] != ref.provider
+            or rows[0]["repo"] != ref.repo
+            or rows[0]["item_number"] != number
+            or rows[0]["item_url"] != ref.url
+            or rows[0]["run_role"] not in {"work", "verify"}
+            or not isinstance(rows[0]["actor_principal"], str)
+            or not rows[0]["actor_principal"]
+        ):
+            raise PermissionError("recovery outside exact persisted intent")
+        row = rows[0]
+        # Recovery's absence proof is stricter than ordinary launch. The
+        # bridge checks every registered host's availability before any
+        # reservation or create, because an offline host may still hold this
+        # retained client-session key.
+        session = self.harness.resolve(run_key, strict_absence=True)
+        scope = next(scope for scope in self.config.goals if scope.goal_id == goal_id)
+        profile = scope.github_acceptance_profiles.get(str(number))
+        if (
+            scope.candidate_source != "github"
+            or profile is None
+            or scope.github_event_delivery_profiles.get(str(number)) != profile.revision
+        ):
+            raise PermissionError("GitHub delivery recovery is not installed")
+        # This fresh provider read rejects a revoked profile, amended criteria,
+        # malformed source, or moved-out-of-scope pull before any retry write.
+        source = self._verification_criteria(provider, ref, item)
+        if source.get("profile") != profile.revision:
+            raise WorkDenied("acceptance source changed; recovery requires review")
+
+        # A discovered session is associated to this same link and never
+        # launched again.
+        if row["session_id"] is not None:
+            if session is None or session.session_id != row["session_id"]:
+                raise WorkDenied("persisted launch session is unavailable")
+            return row
+        if session is not None:
+            linked = self.store.associate(run_key, session.session_id)
+            if row["run_role"] == "work":
+                self.status(provider, policy, ref, item, "running")
+            return linked
+
+        raw_binding = row.get("work_coordinator_binding_json")
+        try:
+            binding = json.loads(raw_binding)
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise WorkDenied(
+                "stored work continuity binding is invalid; inspection required"
+            ) from exc
+        if not isinstance(binding, dict):
+            raise WorkDenied(
+                "stored work continuity binding is invalid; inspection required"
+            )
+        authority = {
+            "labels": item.get("operator_authority_labels", []),
+            "body": item.get("body"),
+            "local_candidate_number": number,
+            "local_candidate_cwd": scope.local_candidate_worktrees.get(str(number)),
+            "expected_effect_artifact": item.get("expected_effect_artifact"),
+        }
+        prepare_binding = getattr(
+            self.harness, "prepare_work_coordinator_binding", None
+        )
+        if not callable(prepare_binding):
+            raise WorkDenied("signed work continuity recovery is unavailable")
+        expected_binding = prepare_binding(
+            run_key, row["run_role"], ref, goal_id, authority=authority
+        )
+        if expected_binding is None or expected_binding != binding:
+            raise WorkDenied("stored work continuity binding is no longer current")
+
+        parent_session_id = None
+        request_key = None
+        verified_terminal_parent = False
+        if row["run_role"] == "verify":
+            matches = []
+            for parent in self.store.links(goal_id=goal_id, number=number):
+                if parent["run_role"] != "work" or not parent["session_id"]:
+                    continue
+                candidate, verification_key = verification_identity(
+                    self.config.workspace_id,
+                    goal_id,
+                    number,
+                    parent["run_key"],
+                    source,
+                )
+                if verification_key == run_key:
+                    matches.append((candidate, parent))
+            if len(matches) != 1:
+                raise WorkDenied("verification recovery parent is unavailable")
+            request_key, parent = matches[0]
+            parent_session_id = parent["session_id"]
+            terminal_done = getattr(self.harness, "terminal_work_done", None)
+            if (
+                not callable(terminal_done)
+                or terminal_done(parent["run_key"]) is not True
+            ):
+                raise WorkDenied("verification recovery parent is not terminal")
+            if (
+                provider.exact_head_check_state(source["head"], source["branch"])
+                != "green"
+            ):
+                raise WorkDenied("verification recovery required checks are not green")
+            verified_terminal_parent = True
+        else:
+            request_key = run_key
+
+        preflight = getattr(self.harness, "reserve_work_coordinator_launch", None)
+        inspected_sessionless_keys = set()
+        for other in self.store.links(goal_id=goal_id, number=number):
+            if other["run_key"] == run_key or other["session_id"] is not None:
+                continue
+            # A retained competing intent is audit history, not authority for
+            # this recovery. It may be ignored only after the same read-only
+            # exact-key inspection proves that no daemon session exists.
+            if self.harness.resolve(other["run_key"], strict_absence=True) is not None:
+                raise WorkDenied("existing execution requires inspection")
+            inspected_sessionless_keys.add(other["run_key"])
+        return self._dispatch_launch_intent(
+            provider=provider,
+            policy=policy,
+            ref=ref,
+            item=item,
+            goal_id=goal_id,
+            number=number,
+            run_key=run_key,
+            request_key=request_key,
+            estimated_cost=estimated_cost,
+            run_role=row["run_role"],
+            parent_session_id=parent_session_id,
+            verified_terminal_parent=verified_terminal_parent,
+            row=row,
+            actor=None,
+            binding=binding,
+            preflight=preflight,
+            preflight_needed=True,
+            inspected_sessionless_keys=frozenset(inspected_sessionless_keys),
+        )
 
     def link(self, goal_id, number, run_key, session_id, *, actor, pr_number=None):
         _, policy, ref, _ = self.item(goal_id, number)
