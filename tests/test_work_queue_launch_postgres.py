@@ -443,7 +443,7 @@ def _retain_sessionless_recovery_work_intent(
 
 
 def _retain_sessionless_recovery_peer(
-    service, bridge, provider, request_key, *, run_role="work"
+    service, bridge, provider, request_key, *, run_role="work", dispatch_target=True
 ):
     run_key = identity(
         service.config.workspace_id, "launch", 866, request_key, run_role
@@ -466,7 +466,11 @@ def _retain_sessionless_recovery_peer(
             "labels": provider.item["operator_authority_labels"],
             "local_candidate_number": 866,
         },
-        dispatch_target=next(iter(bridge.eligible("launch"))),
+        dispatch_target=(
+            next(iter(bridge.eligible("launch")))
+            if dispatch_target is True
+            else (dispatch_target if isinstance(dispatch_target, tuple) else None)
+        ),
     )
     service.store.bind_work_coordinator_launch(run_key, binding)
     return run_key
@@ -692,6 +696,171 @@ def test_github_recovery_ignores_unrelated_offline_host(launch_path, monkeypatch
     assert target["failure_count"] == 0
     assert peer["session_id"] is None
     assert peer["failure_count"] == 0
+    assert len(harnessd.requests) == 1
+
+
+@pytest.mark.parametrize("unrelated_offline", [False, True])
+def test_github_recovery_refuses_legacy_sessionless_peer(
+    launch_path, monkeypatch, unrelated_offline
+):
+    """A target-bound retry cannot declare an unsigned peer absent."""
+    service, bridge, registry, provider, harnessd = launch_path
+    _install_github_recovery_profile(service, bridge, provider)
+    target_key = _retain_sessionless_recovery_work_intent(
+        service, bridge, provider, monkeypatch, "target-with-legacy-peer"
+    )
+    peer_key = _retain_sessionless_recovery_peer(
+        service, bridge, provider, "legacy-peer", dispatch_target=False
+    )
+    if unrelated_offline:
+        _register_unusable_recovery_host(registry)
+
+    with pytest.raises(WorkDenied, match="persisted launch target is not bound"):
+        service.call("recover", _recover_args(target_key), _recovery_actor())
+
+    assert service.store.links(run_key=target_key)[0]["session_id"] is None
+    assert service.store.links(run_key=peer_key)[0]["session_id"] is None
+    assert harnessd.requests == []
+
+
+def test_github_recovery_refuses_peer_with_offline_signed_target(
+    launch_path, monkeypatch
+):
+    service, bridge, registry, provider, harnessd = launch_path
+    scope = _install_github_recovery_profile(service, bridge, provider)
+    target_key = _retain_sessionless_recovery_work_intent(
+        service, bridge, provider, monkeypatch, "target-with-offline-peer"
+    )
+    _register_unusable_recovery_host(registry)
+    scope = scope.model_copy(
+        update={
+            "execution_cwds": {
+                **scope.execution_cwds,
+                "offline-recovery-host": "/repo/offline",
+            }
+        }
+    )
+    service.config = service.config.model_copy(update={"goals": [scope]})
+    bridge.config = service.config
+    peer_key = _retain_sessionless_recovery_peer(
+        service,
+        bridge,
+        provider,
+        "offline-signed-peer",
+        dispatch_target=("offline-recovery-host", "codex"),
+    )
+
+    with pytest.raises(WorkDenied, match="harness inspection unavailable"):
+        service.call("recover", _recover_args(target_key), _recovery_actor())
+
+    assert service.store.links(run_key=target_key)[0]["session_id"] is None
+    assert service.store.links(run_key=peer_key)[0]["session_id"] is None
+    assert harnessd.requests == []
+
+
+def test_same_key_event_launch_refuses_unbound_target_even_when_session_exists(
+    launch_path, monkeypatch
+):
+    service, bridge, _registry, provider, harnessd = launch_path
+    _install_github_recovery_profile(service, bridge, provider)
+    request_key = "event-launch-legacy-target"
+    target_key = _retain_sessionless_recovery_work_intent(
+        service, bridge, provider, monkeypatch, request_key
+    )
+    binding = json.loads(
+        service.store.links(run_key=target_key)[0]["work_coordinator_binding_json"]
+    )
+    binding.pop("binding_signature")
+    binding.pop("dispatch_host_id")
+    binding.pop("dispatch_harness")
+    binding["binding_signature"] = sign_work_coordinator_continuity(
+        binding, bridge.collector.work_coordinator_continuity_secret
+    )
+    with service.store.connection() as con:
+        con.execute(
+            "UPDATE execution_links SET work_coordinator_binding_json = ? WHERE run_key = ?",
+            [json.dumps(binding, sort_keys=True, separators=(",", ":")), target_key],
+        )
+    # The historical daemon may have created a session, but without the target
+    # proof this event-delivery retry must not discover or associate it.
+    harnessd.sessions["legacy-target-session"] = {
+        "session_id": "legacy-target-session",
+        "client_session_id": target_key,
+        "harness": "codex",
+        "mode": "structured",
+        "status": "running",
+        "cwd": "/repo/drover",
+    }
+
+    with pytest.raises(WorkDenied, match="persisted launch target is not bound"):
+        service.launch(
+            "launch",
+            866,
+            request_key,
+            5,
+            actor=WorkActor("control:operator", "nix"),
+        )
+
+    assert service.store.links(run_key=target_key)[0]["session_id"] is None
+    assert harnessd.requests == []
+
+
+def test_same_key_event_launch_refuses_no_longer_eligible_target(
+    launch_path, monkeypatch
+):
+    service, bridge, _registry, provider, harnessd = launch_path
+    scope = _install_github_recovery_profile(service, bridge, provider)
+    request_key = "event-launch-target-no-longer-eligible"
+    target_key = _retain_sessionless_recovery_work_intent(
+        service, bridge, provider, monkeypatch, request_key
+    )
+    unavailable = scope.model_copy(update={"execution_cwds": {}})
+    service.config = service.config.model_copy(update={"goals": [unavailable]})
+    bridge.config = service.config
+
+    with pytest.raises(WorkDenied, match="persisted launch target is unavailable"):
+        service.launch(
+            "launch",
+            866,
+            request_key,
+            5,
+            actor=WorkActor("control:operator", "nix"),
+        )
+
+    assert service.store.links(run_key=target_key)[0]["session_id"] is None
+    assert harnessd.requests == []
+
+
+def test_same_key_non_event_legacy_intent_keeps_existing_compatibility(launch_path):
+    """Only the installed event-delivery profile gets target-bound retries."""
+    service, bridge, _registry, provider, harnessd = launch_path
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+    request_key = "ordinary-legacy-sessionless-intent"
+    run_key = identity(service.config.workspace_id, "launch", 866, request_key, "work")
+    service.store.intent(
+        "control:operator", REF, "launch", run_key, "work", 0, "goal:launch"
+    )
+    binding = bridge.prepare_work_coordinator_binding(
+        run_key,
+        "work",
+        REF,
+        "launch",
+        authority={
+            "labels": provider.item["operator_authority_labels"],
+            "local_candidate_number": 866,
+        },
+    )
+    service.store.bind_work_coordinator_launch(run_key, binding)
+
+    launched = service.launch(
+        "launch",
+        866,
+        request_key,
+        5,
+        actor=WorkActor("control:operator", "nix"),
+    )
+
+    assert launched["session_id"] == "stub-session-1"
     assert len(harnessd.requests) == 1
 
 

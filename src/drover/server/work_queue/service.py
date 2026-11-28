@@ -457,29 +457,70 @@ class WorkService:
         )
         deferred_binding = None
         preflight = getattr(self.harness, "reserve_work_coordinator_launch", None)
+        scope = next(g for g in self.config.goals if g.goal_id == goal_id)
         existing = self.store.links(run_key=run_key)
         if existing:
             row = existing[0]
             if not row["session_id"]:
-                session = self.harness.resolve(run_key)
+                # An exact GitHub event-delivery binding is stricter than an
+                # ordinary legacy intent. It records where its uncertain POST
+                # went, so a same-key launch cannot discover or create on a
+                # current routing preference. A legacy envelope without that
+                # fact is intentionally not a retry route for this profile.
+                raw_binding = row.get("work_coordinator_binding_json")
+                candidate_binding = None
+                dispatch_target = None
+                if raw_binding is not None:
+                    try:
+                        candidate_binding = json.loads(raw_binding)
+                    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                        raise WorkDenied(
+                            "stored work continuity binding is invalid; inspection required"
+                        ) from exc
+                    if not isinstance(candidate_binding, dict):
+                        raise WorkDenied(
+                            "stored work continuity binding is invalid; inspection required"
+                        )
+                    revision = candidate_binding.get(
+                        "github_event_delivery_profile_revision"
+                    )
+                    if revision:
+                        profile = scope.github_acceptance_profiles.get(str(number))
+                        if (
+                            profile is None
+                            or profile.revision != revision
+                            or scope.github_event_delivery_profiles.get(str(number))
+                            != revision
+                        ):
+                            raise PermissionError(
+                                "GitHub delivery launch is not installed"
+                            )
+                        target_reader = getattr(self.harness, "dispatch_target", None)
+                        if not callable(target_reader):
+                            raise WorkDenied(
+                                "signed work continuity recovery is unavailable"
+                            )
+                        dispatch_target = target_reader(
+                            run_key, candidate_binding, required=True
+                        )
+                        if dispatch_target not in self.harness.eligible(goal_id):
+                            raise WorkDenied("persisted launch target is unavailable")
+                        session = self.harness.resolve(
+                            run_key,
+                            strict_absence=True,
+                            host_ids=frozenset({dispatch_target[0]}),
+                        )
+                    else:
+                        session = self.harness.resolve(run_key)
+                else:
+                    session = self.harness.resolve(run_key)
                 if session is None:
                     # A signed serialized launch that has not reached the
                     # daemon is a known, safe deferral while another run owns
                     # the integration key. Re-check the immutable envelope;
                     # a released matching reservation lets this exact intent
                     # proceed without creating an orphan session.
-                    raw_binding = row.get("work_coordinator_binding_json")
-                    if raw_binding is not None and callable(preflight):
-                        try:
-                            candidate_binding = json.loads(raw_binding)
-                        except (TypeError, ValueError, json.JSONDecodeError) as exc:
-                            raise WorkDenied(
-                                "stored work continuity binding is invalid; inspection required"
-                            ) from exc
-                        if not isinstance(candidate_binding, dict):
-                            raise WorkDenied(
-                                "stored work continuity binding is invalid; inspection required"
-                            )
+                    if candidate_binding is not None and callable(preflight):
                         if preflight(candidate_binding):
                             deferred_binding = candidate_binding
                             existing = []
@@ -510,7 +551,6 @@ class WorkService:
                 self.status(provider, policy, ref, item, "running")
             if existing:
                 return row
-        scope = next(g for g in self.config.goals if g.goal_id == goal_id)
         authority = {
             "labels": item.get("operator_authority_labels", []),
             "body": item.get("body"),
