@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import socket
 import threading
-import time
 from http.server import BaseHTTPRequestHandler
 
 import pytest
@@ -16,10 +15,12 @@ def test_fixture_server_waits_for_an_inflight_request_before_shutdown():
     entered = threading.Event()
     release = threading.Event()
     responded = threading.Event()
+    request_threads: list[threading.Thread] = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):  # noqa: N802
             self.rfile.read(int(self.headers["Content-Length"]))
+            request_threads.append(threading.current_thread())
             entered.set()
             assert release.wait(timeout=5)
             data = b"{}"
@@ -37,6 +38,16 @@ def test_fixture_server_waits_for_an_inflight_request_before_shutdown():
     client.sendall(b"POST / HTTP/1.1\r\nHost: fixture\r\nContent-Length: 2\r\n\r\n{}")
     assert entered.wait(timeout=5)
 
+    close_entered = threading.Event()
+    close_returned = threading.Event()
+    original_server_close = server.server_close
+
+    def recording_server_close():
+        close_entered.set()
+        original_server_close()
+        close_returned.set()
+
+    server.server_close = recording_server_close
     stopped = threading.Event()
 
     def stop_server():
@@ -46,8 +57,15 @@ def test_fixture_server_waits_for_an_inflight_request_before_shutdown():
     stopper = threading.Thread(target=stop_server)
     stopper.start()
     try:
-        time.sleep(0.05)
-        assert stopper.is_alive(), "server shutdown must wait for its request thread"
+        assert close_entered.wait(
+            timeout=5
+        ), "server shutdown did not reach server_close"
+        assert request_threads[0].is_alive()
+        assert hasattr(
+            server._threads, "__iter__"
+        ), "server_close must retain the active request for joining"
+        assert tuple(server._threads) == (request_threads[0],)
+        assert not close_returned.is_set()
         release.set()
         stopper.join(timeout=5)
         assert stopped.is_set()
@@ -56,6 +74,9 @@ def test_fixture_server_waits_for_an_inflight_request_before_shutdown():
     finally:
         release.set()
         stopper.join(timeout=5)
+        if request_threads:
+            request_threads[0].join(timeout=5)
+            assert not request_threads[0].is_alive()
         client.close()
 
 
