@@ -218,7 +218,9 @@ this packet.
 3. With #1043 at `status:queued`, create the distinct work using the supported
    coordinator request: `POST /work/launch` with
    `{"goal_id":"github-event-adoption-1043","number":1043,"request_key":"owner-recorded-unique-key","estimated_cost":1}`.
-   Preserve the returned work run key and its signed turn/session provenance.
+   On a successful launch, preserve the returned work run key and its signed
+   turn/session provenance. If the launch is uncertain, read the retained run
+   key from `GET /work/get` before making any recovery decision.
    While that bound work agent's structured turn is still running, the agent
    itself must use its stdio MCP tool
    `drover_work_update(action="complete")`. It carries the signed run key and
@@ -265,16 +267,16 @@ launch, verification, close, or configuration mutation has occurred here.
 ### Sessionless launch-intent recovery
 
 If `POST /work/launch` returns `harness launch uncertain`, do not post it
-again, relabel the issue, or use `link` as a discovery operation. Record the
-returned run key and read only `GET /work/get?goal_id=github-event-adoption-1043&number=1043`.
+again, relabel the issue, or use `link` as a discovery operation. Read the
+retained run key from `GET /work/get?goal_id=github-event-adoption-1043&number=1043`.
 The persisted link is the durable intent. The coordinator's internal recovery
 path performs a read-only harness lookup for that exact `client_session_id`
-before it can associate any session; it never issues a second create merely to
-inspect the result. If that read shows no matching session, the intent remains
-blocked through the configured orphan window. After the owner has installed a
-harness runtime that passes the compatibility probe and that window has
-elapsed, the existing same-run-key retry path may perform one bounded create,
-incrementing its retained failure count. That later operator action is outside
+before it can associate any session; the lookup itself never issues a create.
+For this integration-serialized binding, if that lookup finds neither a
+session nor a continuity run, a same-request-key re-POST re-creates immediately.
+It is not orphan-window gated or failure-counted. Do not re-POST until the
+owner has installed a harness runtime that passes the compatibility probe, then
+re-POST once with the same `request_key`. That later operator action is outside
 this packet and must not be performed while the current cause is unresolved.
 
 `status:review` is verifier-only and is reached only after the work agent's
