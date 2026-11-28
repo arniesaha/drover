@@ -280,6 +280,22 @@ has installed a harness runtime that passes the compatibility probe. Then, using
 the retained work `run_key` from `GET /work/get`, the coordinator may send one
 `POST /work/recover` with
 `{"goal_id":"github-event-adoption-1043","number":1043,"run_key":"<retained-run-key>","estimated_cost":1}`.
+Use the coordinator-authorized `drover_work_recover` work-control operation
+(or its existing `work_queue.client.control_call` transport), not the generic
+private `_local_api_request` helper. The work-control client accepts only
+loopback HTTP, retains a bounded response body, and waits 30 seconds; the
+generic helper has a five-second deadline and can disconnect while strict host
+inspection is still running. This is a response-capture boundary, not proof
+that the recovery was denied or succeeded.
+
+Send that recovery request once. If its bounded response is unavailable, do
+not send another POST or substitute a request key. Record the exact time and
+run key, then use only `GET /work/get` and each registered daemon's read-only
+`/sessions?client_session_id=<retained-run-key>` inspection to determine
+whether the retained link was associated. A null session is not a denial
+record; retain any correlated server response before deciding on a later,
+separately authorized recovery action.
+
 It reads the configured provider source and every registered host's
 availability first; a found session is associated to that same link, while an
 unusable or unavailable host, changed-profile,
