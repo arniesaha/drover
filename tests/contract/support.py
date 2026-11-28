@@ -22,12 +22,45 @@ import pytest
 from drover.server.harness.websocket import accept_key, recv_json, send_json
 
 
+class FixtureHTTPServer(ThreadingHTTPServer):
+    """A contract double whose request threads must settle before teardown."""
+
+    daemon_threads = False
+    block_on_close = True
+
+
+def _start_fixture_server(handler: type[BaseHTTPRequestHandler]):
+    server = FixtureHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    return server, thread
+
+
+def _stop_fixture_server(server: FixtureHTTPServer, thread: threading.Thread) -> None:
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=5)
+    if thread.is_alive():
+        raise RuntimeError("contract fixture server did not stop")
+
+
+def _write_response(handler: BaseHTTPRequestHandler, data: bytes) -> bool:
+    """Write a fixture response, tolerating only a client that already left."""
+
+    try:
+        handler.wfile.write(data)
+    except (BrokenPipeError, ConnectionResetError):
+        return False
+    return True
+
+
 @dataclass
 class FakeHub:
-    server: ThreadingHTTPServer
+    server: FixtureHTTPServer
     requests: list[dict] = field(default_factory=list)
     responses: dict[str, list[tuple[int, dict]]] = field(default_factory=dict)
     relay_connections: list[object] = field(default_factory=list)
+    stopping: threading.Event = field(default_factory=threading.Event)
 
     @property
     def url(self) -> str:
@@ -49,7 +82,7 @@ class FakeHub:
 
 @dataclass
 class FakeDeepSeek:
-    server: ThreadingHTTPServer
+    server: FixtureHTTPServer
     requests: list[dict] = field(default_factory=list)
 
     @property
@@ -162,20 +195,17 @@ def fake_deepseek():
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            _write_response(self, body)
 
         def log_message(self, *_args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server, thread = _start_fixture_server(Handler)
     service = FakeDeepSeek(server)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
     try:
         yield service
     finally:
-        server.shutdown()
-        server.server_close()
+        _stop_fixture_server(server, thread)
 
 
 @pytest.fixture
@@ -208,8 +238,8 @@ def fake_hub():
                         "authorization": self.headers.get("Authorization"),
                     }
                 )
-                while True:
-                    time.sleep(0.1)
+                while not hub.stopping.wait(0.1):
+                    pass
             except Exception:
                 return
 
@@ -229,20 +259,18 @@ def fake_hub():
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            _write_response(self, data)
 
         def log_message(self, *_args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server, thread = _start_fixture_server(Handler)
     hub = FakeHub(server)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
     try:
         yield hub
     finally:
-        server.shutdown()
-        server.server_close()
+        hub.stopping.set()
+        _stop_fixture_server(server, thread)
 
 
 def _fake_cli(path: Path, fixture: Path, log: Path) -> None:
