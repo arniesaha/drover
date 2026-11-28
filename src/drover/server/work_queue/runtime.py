@@ -32,7 +32,7 @@ class HarnessBridge:
         self.config = config
         self.registry = HarnessRegistry(collector.duckdb_path)
 
-    def resolve(self, run_key, *, strict_absence=False):
+    def resolve(self, run_key, *, strict_absence=False, host_ids=None):
         session = self.registry.session_by_client_id(run_key)
         if session is not None:
             # The hub registry can lag a terminal daemon transition across a
@@ -75,8 +75,21 @@ class HarnessBridge:
         # Recovery uses strict absence: an offline registered host may still
         # hold this client ID, so it cannot justify another create. Ordinary
         # launch keeps the established reachable-host behavior.
+        if host_ids is not None:
+            if (
+                not isinstance(host_ids, frozenset)
+                or not host_ids
+                or not all(isinstance(host_id, str) and host_id for host_id in host_ids)
+            ):
+                raise WorkDenied("persisted launch target is invalid")
+            hosts_by_id = {host.host_id: host for host in self.registry.list_hosts()}
+            if host_ids.difference(hosts_by_id):
+                raise WorkDenied("persisted launch target is unavailable")
+            hosts = [hosts_by_id[host_id] for host_id in sorted(host_ids)]
+        else:
+            hosts = self.registry.list_hosts()
         inspection_unavailable = False
-        for host in self.registry.list_hosts():
+        for host in hosts:
             if not host.liveness().usable:
                 if strict_absence:
                     log.warning(
@@ -377,6 +390,7 @@ class HarnessBridge:
         authority_labels=(),
         expected_effect_artifact=None,
         local_candidate_number=None,
+        dispatch_target=None,
     ):
         scope = next(
             (scope for scope in self.config.goals if scope.goal_id == goal_id), None
@@ -451,6 +465,18 @@ class HarnessBridge:
             if expected_effect_artifact is None:
                 raise WorkDenied("M2 handoff requires expected effect")
             binding["m2_ack_pending"] = True
+        if dispatch_target is not None:
+            if (
+                not isinstance(dispatch_target, tuple)
+                or len(dispatch_target) != 2
+                or not all(
+                    isinstance(value, str) and value.strip()
+                    for value in dispatch_target
+                )
+            ):
+                raise WorkDenied("work continuity dispatch target is invalid")
+            host_id, harness = dispatch_target
+            binding.update(dispatch_host_id=host_id, dispatch_harness=harness)
         if (
             authority_scope != "implementation"
             and serialization_label is not None
@@ -740,7 +766,7 @@ class HarnessBridge:
         return None
 
     def prepare_work_coordinator_binding(
-        self, run_key, role, ref, goal_id, *, authority=None
+        self, run_key, role, ref, goal_id, *, authority=None, dispatch_target=None
     ):
         """Build the one signed envelope persisted before daemon create."""
         scope = next(g for g in self.config.goals if g.goal_id == goal_id)
@@ -755,7 +781,40 @@ class HarnessBridge:
             authority_labels=authority.get("labels", []),
             expected_effect_artifact=authority.get("expected_effect_artifact"),
             local_candidate_number=authority.get("local_candidate_number"),
+            dispatch_target=dispatch_target,
         )
+
+    def dispatch_target(self, run_key, binding, *, required=False):
+        """Read one signed persisted daemon target without consulting routing."""
+        try:
+            parsed, _ = parse_work_coordinator_continuity(
+                {"work_coordinator_continuity": binding},
+                hub_secret=self.collector.work_coordinator_continuity_secret,
+            )
+        except (FactoryObserverRequestError, TypeError, ValueError) as exc:
+            raise WorkDenied(
+                "stored work continuity binding is invalid; inspection required"
+            ) from exc
+        if parsed is None or parsed.run_id != "work-" + run_key:
+            raise WorkDenied(
+                "stored work continuity binding is invalid; inspection required"
+            )
+        target = (parsed.dispatch_host_id, parsed.dispatch_harness)
+        if target == (None, None):
+            if required:
+                raise WorkDenied("persisted launch target is not bound")
+            return None
+        scope = next(
+            (scope for scope in self.config.goals if scope.goal_id == parsed.goal_id),
+            None,
+        )
+        if (
+            not all(isinstance(value, str) and value.strip() for value in target)
+            or scope is None
+            or target[0] not in scope.execution_cwds
+        ):
+            raise WorkDenied("persisted launch target is unavailable")
+        return target
 
     def reserve_work_coordinator_launch(self, binding):
         """Reserve a signed integration binding before the daemon POST.

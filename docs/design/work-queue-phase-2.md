@@ -63,20 +63,31 @@ Verification uses the linked work checkout on the same host so it checks the
 resulting artifact.
 
 A launch intent commits before calling the harness with that key as
-`client_session_id`. Repeated requests resolve the existing link. After a lost
-response or restart, a nullable link resolves through the control registry or a
-read-only daemon lookup by key, including terminal sessions. Missing or
-unreachable outcomes remain inspectable and block relaunch. The daemon lookup
-never sends another launch request. `recover` is the sole exception for an
-installed exact GitHub delivery profile: it takes the retained `run_key`, never
-a caller key, reads the configured provider source and the eligible harness
-first, and either associates that same discovered session or reuses the same
-signed sessionless intent for one guarded create. It preserves the original
-link, actor provenance, role, and run key; it cannot recover a foreign,
+`client_session_id`. Ordinary repeated requests resolve the existing link.
+After a lost response or restart, a nullable ordinary link resolves through the
+control registry or a read-only daemon lookup by key, including terminal
+sessions. Missing or unreachable outcomes remain inspectable and block
+relaunch. The daemon lookup never sends another launch request.
+
+An installed exact GitHub delivery profile has a narrower rule. Both its
+same-key `launch` and its coordinator-only `recover` take the retained signed
+intent as authority. Before either lookup, association, or create, they require
+the signed exact routed host and harness recorded before the original daemon
+POST. They inspect only that host; an unrelated registered host cannot have
+received the retained client key. A discovered session on that exact target is
+associated to the same link, and a target that is unavailable or no longer
+eligible stops without a create. `recover` additionally takes the retained
+`run_key`, never a caller key, and rechecks current source, profile, capacity,
+serialization, and duplicate-execution facts. It preserves the original link,
+actor provenance, role, and run key; it cannot recover a foreign,
 unconfigured, unsigned, stale, unavailable, or already conflicting intent.
-Unlike ordinary launch's reachable-host lookup, recovery treats every
-registered unusable host as an unavailable absence proof and refuses to create
-until that host can be inspected.
+
+A legacy event-delivery intent without the signed target is intentionally
+blocked by both operations, even if a daemon later reports that client key:
+current routing preferences, a default host, or a narrowed profile cannot
+reconstruct where its original create went. This exception is scoped to signed
+GitHub event-delivery profiles; it does not redefine ordinary legacy launch
+semantics.
 
 `bind_existing` is a coordinator-only, exact-GitHub-pilot operation. It has
 only `goal_id` and `number`; reviewed server configuration, never its caller,

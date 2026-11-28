@@ -456,32 +456,92 @@ class WorkService:
             self.config.workspace_id, goal_id, number, request_key, run_role
         )
         deferred_binding = None
+        deferred_dispatch_target = None
+        preflight_ran = False
         preflight = getattr(self.harness, "reserve_work_coordinator_launch", None)
+        scope = next(g for g in self.config.goals if g.goal_id == goal_id)
         existing = self.store.links(run_key=run_key)
         if existing:
             row = existing[0]
             if not row["session_id"]:
-                session = self.harness.resolve(run_key)
+                # An exact GitHub event-delivery binding is stricter than an
+                # ordinary legacy intent. It records where its uncertain POST
+                # went, so a same-key launch cannot discover or create on a
+                # current routing preference. A legacy envelope without that
+                # fact is intentionally not a retry route for this profile.
+                raw_binding = row.get("work_coordinator_binding_json")
+                candidate_binding = None
+                dispatch_target = None
+                if raw_binding is not None:
+                    try:
+                        candidate_binding = json.loads(raw_binding)
+                    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                        raise WorkDenied(
+                            "stored work continuity binding is invalid; inspection required"
+                        ) from exc
+                    if not isinstance(candidate_binding, dict):
+                        raise WorkDenied(
+                            "stored work continuity binding is invalid; inspection required"
+                        )
+                    revision = candidate_binding.get(
+                        "github_event_delivery_profile_revision"
+                    )
+                    if revision:
+                        profile = scope.github_acceptance_profiles.get(str(number))
+                        if (
+                            profile is None
+                            or profile.revision != revision
+                            or scope.github_event_delivery_profiles.get(str(number))
+                            != revision
+                        ):
+                            raise PermissionError(
+                                "GitHub delivery launch is not installed"
+                            )
+                        target_reader = getattr(self.harness, "dispatch_target", None)
+                        if not callable(target_reader):
+                            raise WorkDenied(
+                                "signed work continuity recovery is unavailable"
+                            )
+                        dispatch_target = target_reader(
+                            run_key, candidate_binding, required=True
+                        )
+                        if dispatch_target not in self.harness.eligible(goal_id):
+                            raise WorkDenied("persisted launch target is unavailable")
+                        # Keep this immutable envelope and target through a
+                        # stale same-key retry even when its preflight does
+                        # not reserve integration serialization (for example,
+                        # a verifier). It must never be rebuilt from current
+                        # routing after this exact-host inspection.
+                        deferred_binding = candidate_binding
+                        deferred_dispatch_target = dispatch_target
+                        session = self.harness.resolve(
+                            run_key,
+                            strict_absence=True,
+                            host_ids=frozenset({dispatch_target[0]}),
+                        )
+                    else:
+                        session = self.harness.resolve(run_key)
+                else:
+                    session = self.harness.resolve(run_key)
                 if session is None:
                     # A signed serialized launch that has not reached the
                     # daemon is a known, safe deferral while another run owns
                     # the integration key. Re-check the immutable envelope;
                     # a released matching reservation lets this exact intent
                     # proceed without creating an orphan session.
-                    raw_binding = row.get("work_coordinator_binding_json")
-                    if raw_binding is not None and callable(preflight):
-                        try:
-                            candidate_binding = json.loads(raw_binding)
-                        except (TypeError, ValueError, json.JSONDecodeError) as exc:
-                            raise WorkDenied(
-                                "stored work continuity binding is invalid; inspection required"
-                            ) from exc
-                        if not isinstance(candidate_binding, dict):
-                            raise WorkDenied(
-                                "stored work continuity binding is invalid; inspection required"
-                            )
-                        if preflight(candidate_binding):
-                            deferred_binding = candidate_binding
+                    if candidate_binding is not None and callable(preflight):
+                        preflight_reserved = preflight(candidate_binding)
+                        # A target-bound event retry must not issue a second
+                        # preflight or regenerate authority after this read,
+                        # including verify/nonserialized paths that return
+                        # False. Ordinary legacy intents retain their former
+                        # false-preflight behavior.
+                        if deferred_binding is not None:
+                            preflight_ran = True
+                        if preflight_reserved:
+                            if deferred_binding is None:
+                                deferred_binding = candidate_binding
+                            preflight_ran = True
                             existing = []
                     if existing:
                         if not stale_sessionless_intent(
@@ -510,7 +570,6 @@ class WorkService:
                 self.status(provider, policy, ref, item, "running")
             if existing:
                 return row
-        scope = next(g for g in self.config.goals if g.goal_id == goal_id)
         authority = {
             "labels": item.get("operator_authority_labels", []),
             "body": item.get("body"),
@@ -518,14 +577,12 @@ class WorkService:
             "local_candidate_cwd": scope.local_candidate_worktrees.get(str(number)),
             "expected_effect_artifact": item.get("expected_effect_artifact"),
         }
-        prepare_binding = getattr(
-            self.harness, "prepare_work_coordinator_binding", None
-        )
-        binding = deferred_binding or (
-            prepare_binding(run_key, run_role, ref, goal_id, authority=authority)
-            if callable(prepare_binding)
-            else None
-        )
+        binding = deferred_binding
+        dispatch_target = deferred_dispatch_target
+        if binding is not None and dispatch_target is None:
+            target_reader = getattr(self.harness, "dispatch_target", None)
+            if callable(target_reader):
+                dispatch_target = target_reader(run_key, binding)
         return self._dispatch_launch_intent(
             provider=provider,
             policy=policy,
@@ -543,7 +600,8 @@ class WorkService:
             actor=actor,
             binding=binding,
             preflight=preflight,
-            preflight_needed=deferred_binding is None,
+            preflight_needed=not preflight_ran,
+            dispatch_target=dispatch_target,
         )
 
     def _dispatch_launch_intent(
@@ -565,6 +623,7 @@ class WorkService:
         binding,
         preflight,
         preflight_needed,
+        dispatch_target=None,
         actor=None,
         inspected_sessionless_keys=frozenset(),
     ):
@@ -644,12 +703,12 @@ class WorkService:
             for l in self.harness.active(self.store.links(), release_finalised=False)
         ):
             raise WorkDenied("existing execution requires inspection")
-        host, harness = route(
-            self.harness.quota(),
-            policy,
-            estimated_cost,
-            self.harness.eligible(goal_id, parent_session_id),
-        )
+        eligible = self.harness.eligible(goal_id, parent_session_id)
+        if dispatch_target is not None:
+            if dispatch_target not in eligible:
+                raise WorkDenied("persisted launch target is unavailable")
+            eligible = {dispatch_target}
+        host, harness = route(self.harness.quota(), policy, estimated_cost, eligible)
         if parent_session_id is not None and not any(
             l["session_id"] == parent_session_id for l in self.store.links()
         ):
@@ -665,6 +724,19 @@ class WorkService:
         if row is None:
             if actor is None:
                 raise ValueError("launch actor required")
+            if binding is None:
+                prepare_binding = getattr(
+                    self.harness, "prepare_work_coordinator_binding", None
+                )
+                if callable(prepare_binding):
+                    binding = prepare_binding(
+                        run_key,
+                        run_role,
+                        ref,
+                        goal_id,
+                        authority=authority,
+                        dispatch_target=(host, harness),
+                    )
             goal_ref = scope.goal_label or f"milestone:{scope.milestone}"
             row = self.store.intent(
                 actor.principal, ref, goal_id, run_key, run_role, failures, goal_ref
@@ -720,11 +792,29 @@ class WorkService:
         ):
             raise PermissionError("recovery outside exact persisted intent")
         row = rows[0]
+        raw_binding = row.get("work_coordinator_binding_json")
+        try:
+            binding = json.loads(raw_binding)
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise WorkDenied(
+                "stored work continuity binding is invalid; inspection required"
+            ) from exc
+        if not isinstance(binding, dict):
+            raise WorkDenied(
+                "stored work continuity binding is invalid; inspection required"
+            )
+        target_reader = getattr(self.harness, "dispatch_target", None)
+        if not callable(target_reader):
+            raise WorkDenied("signed work continuity recovery is unavailable")
+        dispatch_target = target_reader(run_key, binding, required=True)
         # Recovery's absence proof is stricter than ordinary launch. The
-        # bridge checks every registered host's availability before any
-        # reservation or create, because an offline host may still hold this
-        # retained client-session key.
-        session = self.harness.resolve(run_key, strict_absence=True)
+        # bridge checks only the daemon that received this signed intent before
+        # any reservation or create. An unrelated offline host cannot have
+        # received this client key; a missing or unavailable signed target
+        # remains fail-closed.
+        session = self.harness.resolve(
+            run_key, strict_absence=True, host_ids=frozenset({dispatch_target[0]})
+        )
         scope = next(scope for scope in self.config.goals if scope.goal_id == goal_id)
         profile = scope.github_acceptance_profiles.get(str(number))
         if (
@@ -751,17 +841,6 @@ class WorkService:
                 self.status(provider, policy, ref, item, "running")
             return linked
 
-        raw_binding = row.get("work_coordinator_binding_json")
-        try:
-            binding = json.loads(raw_binding)
-        except (TypeError, ValueError, json.JSONDecodeError) as exc:
-            raise WorkDenied(
-                "stored work continuity binding is invalid; inspection required"
-            ) from exc
-        if not isinstance(binding, dict):
-            raise WorkDenied(
-                "stored work continuity binding is invalid; inspection required"
-            )
         authority = {
             "labels": item.get("operator_authority_labels", []),
             "body": item.get("body"),
@@ -775,7 +854,12 @@ class WorkService:
         if not callable(prepare_binding):
             raise WorkDenied("signed work continuity recovery is unavailable")
         expected_binding = prepare_binding(
-            run_key, row["run_role"], ref, goal_id, authority=authority
+            run_key,
+            row["run_role"],
+            ref,
+            goal_id,
+            authority=authority,
+            dispatch_target=dispatch_target,
         )
         if expected_binding is None or expected_binding != binding:
             raise WorkDenied("stored work continuity binding is no longer current")
@@ -824,7 +908,25 @@ class WorkService:
             # A retained competing intent is audit history, not authority for
             # this recovery. It may be ignored only after the same read-only
             # exact-key inspection proves that no daemon session exists.
-            if self.harness.resolve(other["run_key"], strict_absence=True) is not None:
+            try:
+                other_binding = json.loads(other.get("work_coordinator_binding_json"))
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise WorkDenied(
+                    "stored work continuity binding is invalid; inspection required"
+                ) from exc
+            if not isinstance(other_binding, dict):
+                raise WorkDenied(
+                    "stored work continuity binding is invalid; inspection required"
+                )
+            other_target = target_reader(other["run_key"], other_binding, required=True)
+            if (
+                self.harness.resolve(
+                    other["run_key"],
+                    strict_absence=True,
+                    host_ids=frozenset({other_target[0]}),
+                )
+                is not None
+            ):
                 raise WorkDenied("existing execution requires inspection")
             inspected_sessionless_keys.add(other["run_key"])
         return self._dispatch_launch_intent(
@@ -845,6 +947,7 @@ class WorkService:
             binding=binding,
             preflight=preflight,
             preflight_needed=True,
+            dispatch_target=dispatch_target,
             inspected_sessionless_keys=frozenset(inspected_sessionless_keys),
         )
 

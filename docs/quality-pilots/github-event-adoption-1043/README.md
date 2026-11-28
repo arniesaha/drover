@@ -272,26 +272,50 @@ retained run key from `GET /work/get?goal_id=github-event-adoption-1043&number=1
 The persisted link is the durable intent. The coordinator's internal recovery
 path performs a read-only harness lookup for that exact `client_session_id`
 before it can associate any session; the lookup itself never issues a create.
-For this integration-serialized binding, if that lookup finds neither a
-session nor a continuity run, the installed exact-profile recovery route can
-re-create from the retained link without the original caller key. It is not
-orphan-window gated or failure-counted. Do not attempt recovery until the owner
-has installed a harness runtime that passes the compatibility probe. Then, using
-the retained work `run_key` from `GET /work/get`, the coordinator may send one
-`POST /work/recover` with
+For this integration-serialized binding, recovery can re-create from the
+retained link without the original caller key only when its signed binding
+records the original daemon host and harness. It is not orphan-window gated or
+failure-counted. The two retained #1043 sessionless links predate that field,
+so neither `POST /work/recover` nor a historical same-key `POST /work/launch`
+may inspect, associate, or create for them, even if a daemon later reports the
+same client key. Current routing, a default host, or a narrowed profile cannot
+prove the original target. A legacy sessionless peer also blocks recovery of an
+otherwise target-bound link. Do not attempt recovery until the owner has
+installed a harness runtime that passes the compatibility probe and the exact
+retained binding contains this target. Then, using the retained work `run_key`
+from `GET /work/get`, the coordinator may send one `POST /work/recover` with
 `{"goal_id":"github-event-adoption-1043","number":1043,"run_key":"<retained-run-key>","estimated_cost":1}`.
-It reads the configured provider source and every registered host's
-availability first; a found session is associated to that same link, while an
-unusable or unavailable host, changed-profile,
-source, signature, capacity, serialization, or duplicate-execution facts stop
-without a create. Other sessionless links for the same item are preserved as
-audit history and are read-inspected by their own retained keys; a found or
-unavailable peer stops recovery, while absence is proved only after every
-registered host is inspectable and is not treated as an
-accepted execution. A repeated recovery that finds a session returns the
-existing link and cannot create a second session. This later operator action is
-outside this packet and must not be performed while the current cause is
-unresolved.
+Use the coordinator-authorized `drover_work_recover` work-control operation
+(or its existing `work_queue.client.control_call` transport), not the generic
+private `_local_api_request` helper. The work-control client accepts only
+loopback HTTP, retains a bounded response body, and waits 30 seconds; the
+generic helper has a five-second deadline and can disconnect while strict host
+inspection is still running. This is a response-capture boundary, not proof
+that the recovery was denied or succeeded.
+
+Send that recovery request once. If its bounded response is unavailable, do
+not send another POST or substitute a request key. Record the exact time and
+run key, then use only `GET /work/get` and each registered daemon's read-only
+`/sessions?client_session_id=<retained-run-key>` inspection to determine
+whether the retained link was associated. A null session is not a denial
+record; retain any correlated server response before deciding on a later,
+separately authorized recovery action.
+
+For newly created intents, the signed binding records the exact routed host and
+harness before the daemon POST. Both `recover` and a same-key `launch` for this
+installed event-delivery profile read that retained target before any daemon
+lookup, association, or create. They reject an unavailable or no-longer-eligible
+target without a POST; an unrelated offline fleet host cannot have received
+this client key. A found session is associated only for a properly target-bound
+intent. Other sessionless links for the same item are preserved as audit
+history and are read-inspected only at each link's own signed target; a found,
+unavailable, or legacy peer stops recovery. A legacy sessionless link without a
+signed target is deliberately not recoverable by either route, including when
+an exact-key session later appears. This is a provenance limit, not a reason to
+wake unrelated hosts or fabricate a target. A repeated recovery that finds a
+properly bound session returns the existing link and cannot create a second
+session. This later operator action is outside this packet and must not be
+performed while the current cause is unresolved.
 
 `status:review` is verifier-only and is reached only after the work agent's
 in-turn deferred completion and current CI continuation. It is never the label
