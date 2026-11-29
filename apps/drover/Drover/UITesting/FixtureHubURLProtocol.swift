@@ -306,7 +306,11 @@ final class FixtureHubURLProtocol: URLProtocol, @unchecked Sendable {
         }
         switch (request.httpMethod, path) {
         case ("GET", "/work/list"):
-            return .json(status: 503, ["error": "work control unavailable"])
+            // The normal root polls work attention beside the fleet. A 503
+            // shares the control-lane cooldown with /harness, so it can make
+            // an otherwise healthy empty-home fixture look unreachable.
+            // A disabled control is a capability result, not a busy hub.
+            return .json(status: 404, ["error": "work control unavailable"])
         case ("GET", "/cockpit/overview") where state.kind == .observability:
             return FixtureHubResponse(status: 200, body: ObservabilityFixtureData.overview)
         case ("GET", "/analytics"):

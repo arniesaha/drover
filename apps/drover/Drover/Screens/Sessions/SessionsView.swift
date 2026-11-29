@@ -913,22 +913,22 @@ private struct IdleBannerArtwork: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !motionEnabled)) { context in
-            let time = context.date.timeIntervalSinceReferenceDate
-            Image("DroverHero")
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .overlay {
-                    if motionEnabled {
+        Image("DroverHero")
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .overlay {
+                if motionEnabled {
+                    TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { context in
+                        let time = context.date.timeIntervalSinceReferenceDate
                         IdleTerminalLight(time: time)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
                 }
-                .frame(maxWidth: 300, maxHeight: maximumHeight)
-                .accessibilityLabel("Drover dog artwork")
-                .accessibilityIdentifier("home-empty-state-artwork")
-        }
+            }
+            .frame(maxWidth: 300, maxHeight: maximumHeight)
+            .accessibilityLabel("Drover dog artwork")
+            .accessibilityIdentifier("home-empty-state-artwork")
         .onScrollVisibilityChange(threshold: 0.01) { isVisible = $0 }
         .onDisappear { isVisible = false }
     }

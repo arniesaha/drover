@@ -644,7 +644,8 @@ final class AccessibilityJourneyUITests: XCTestCase {
 
         XCUIDevice.shared.press(.home)
         app.activate()
-        // The core fixture retries one hub-busy response on foreground refresh.
+        // A background return refreshes Home without turning the fixture's
+        // disabled work-control capability into a fleet-wide busy response.
         XCTAssertTrue(artwork.waitForExistence(timeout: 15))
         XCTAssertTrue(app.tabBars.buttons["Home"].isSelected)
         XCTAssertTrue(app.buttons["New Session"].isHittable)

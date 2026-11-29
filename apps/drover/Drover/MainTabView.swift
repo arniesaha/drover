@@ -1,3 +1,4 @@
+import Foundation
 import DroverKit
 import SwiftUI
 
@@ -176,6 +177,21 @@ struct MainTabView: View {
             .accessibilityLabel(AppTab.settings.title)
             .accessibilityIdentifier(AppTab.settings.accessibilityIdentifier)
         }
+#if DEBUG
+        .overlay(alignment: .topTrailing) {
+            if let liveUpdateSessionID = ProcessInfo.processInfo.environment[
+                "DROVER_UI_TEST_LIVE_UPDATE_SESSION_ID"
+            ], sessionStore.snapshot?.sessions.contains(where: {
+                $0.id == liveUpdateSessionID && $0.awaiting == "approval"
+            }) == true {
+                Text("1")
+                    .accessibilityIdentifier("fixture-live-update-adopted")
+                    .font(.caption2)
+                    .foregroundStyle(.clear)
+                    .allowsHitTesting(false)
+            }
+        }
+#endif
         // iOS 18 renders this as the familiar tab bar on iPhone and promotes
         // the same ordered destinations to a persistent sidebar on iPad.
         .tabViewStyle(.sidebarAdaptable)

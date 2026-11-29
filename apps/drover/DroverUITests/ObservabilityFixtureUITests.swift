@@ -765,9 +765,9 @@ final class ObservabilityFixtureUITests: XCTestCase {
         // unlike build 24's floating dock, it cannot change tabs mid-push.
         XCTAssertFalse(tab(app, "inbox").isHittable)
 
-        let thirdSnapshot = NSPredicate(format: "label == %@", "3")
-        let update = expectation(for: thirdSnapshot,
-                                 evaluatedWith: app.staticTexts["fixture-harness-snapshot-count"],
+        let updateApplied = NSPredicate(format: "label == %@", "1")
+        let update = expectation(for: updateApplied,
+                                 evaluatedWith: app.staticTexts["fixture-live-update-adopted"],
                                  handler: nil)
         wait(for: [update], timeout: 15)
         XCTAssertTrue(chatMenu.exists, "a live session update must not pop the pushed detail")

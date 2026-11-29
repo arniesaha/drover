@@ -24,9 +24,19 @@ final class DeterministicJourneyUITests: XCTestCase {
         app.launch()
         let session = app.buttons["fixture-session"]
         XCTAssertTrue(session.waitForExistence(timeout: 5))
+        let snapshotCount = app.staticTexts["fixture-harness-snapshot-count"]
+        // MainTabView bootstraps the fleet, then its foreground poller performs
+        // a second read. A disabled work-control fixture must not cool down
+        // that control lane and suppress the second /harness response.
+        XCTAssertEqual(snapshotCount.label, "2")
         assertNoWorkDecisions(in: app)
         app.scrollViews["fleet-list"].swipeDown()
         XCTAssertTrue(session.waitForExistence(timeout: 5))
+        let refreshed = expectation(
+            for: NSPredicate(format: "label == %@", "3"),
+            evaluatedWith: snapshotCount
+        )
+        wait(for: [refreshed], timeout: 5)
         assertNoWorkDecisions(in: app)
         XCTAssertTrue(session.isHittable)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
