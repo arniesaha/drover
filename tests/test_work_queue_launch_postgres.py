@@ -388,6 +388,93 @@ def test_serialized_sessionless_same_key_retry_recreates_without_failure_count(
     assert len(harnessd.requests) == 1
 
 
+def test_terminal_error_releases_only_its_serialized_fence_before_relaunch(
+    launch_path,
+):
+    """A failed coordinator run frees its exact key without treating a POST as uncertain."""
+    service, bridge, registry, provider, harnessd = launch_path
+    _install_github_recovery_profile(service, bridge, provider)
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+
+    failed = service.launch(
+        "launch",
+        866,
+        "terminal-error",
+        5,
+        actor=WorkActor("control:queue-execution", "nix"),
+    )
+    replacement_key = identity(
+        service.config.workspace_id, "launch", 866, "after-terminal-error", "work"
+    )
+    replacement = bridge.prepare_work_coordinator_binding(
+        replacement_key,
+        "work",
+        REF,
+        "launch",
+        authority={
+            "labels": provider.item["operator_authority_labels"],
+            "local_candidate_number": 866,
+        },
+        dispatch_target=("launch-host", "codex"),
+    )
+
+    with pytest.raises(WorkDenied, match="integration reservation is held"):
+        bridge.reserve_work_coordinator_launch(replacement)
+
+    registry.update_session_status(failed["session_id"], "errored")
+    service.update(
+        "launch",
+        866,
+        failed["run_key"],
+        "failed",
+        actor=WorkActor("control:queue-execution", "nix"),
+    )
+
+    failed_link = service.store.links(run_key=failed["run_key"])[0]
+    assert failed_link["failure_count"] == 1
+    assert len(harnessd.requests) == 1
+
+    fresh = service.launch(
+        "launch",
+        866,
+        "fresh-after-terminal-error",
+        5,
+        actor=WorkActor("control:queue-execution", "nix"),
+    )
+    assert fresh["failure_count"] == 0
+    assert fresh["session_id"] == "stub-session-2"
+
+
+def test_automatic_retry_releases_prior_terminal_error_before_same_key_launch(
+    launch_path,
+):
+    from drover.server.work_queue.reconciler import QueueExecutionCoordinator
+
+    service, _bridge, registry, provider, harnessd = launch_path
+    _install_github_recovery_profile(service, service.harness, provider)
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+    previous = service.launch(
+        "launch",
+        866,
+        "previous-terminal-error",
+        5,
+        actor=WorkActor("control:queue-execution", "nix"),
+    )
+    registry.update_session_status(previous["session_id"], "errored")
+    provider.item["labels"] = [
+        {"name": "status:queued"},
+        {"name": "agent:nix"},
+        {"name": "goal:launch"},
+    ]
+
+    replacement = QueueExecutionCoordinator(service).launch_candidate("launch", 866)
+
+    assert replacement["launched"] is True
+    assert replacement["link"]["session_id"] == "stub-session-2"
+    assert replacement["link"]["failure_count"] == 0
+    assert len(harnessd.requests) == 2
+
+
 def _install_github_recovery_profile(service, bridge, provider):
     profile = {
         "pull_number": 9,

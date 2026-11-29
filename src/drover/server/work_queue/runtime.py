@@ -606,6 +606,31 @@ class HarnessBridge:
             return None
         return self.registry.coordinator_turn_failure_category(session.session_id)
 
+    def release_terminal_work_failure(self, run_key):
+        """Release a serialized pre-create fence only after an exact error state."""
+        session = self.resolve(run_key)
+        if (
+            session is None
+            or session.status not in {"failed", "errored"}
+            or session.handoff_mode != "work_coordinator"
+        ):
+            return False
+        from drover.server.harness.continuity import (
+            ContinuityConflict,
+            FactoryObserverContinuity,
+        )
+
+        try:
+            return FactoryObserverContinuity(
+                self.collector.duckdb_path
+            ).release_terminal_failure("work-" + run_key, session_id=session.session_id)
+        except KeyError:
+            return False
+        except ContinuityConflict as exc:
+            raise WorkDenied(
+                "terminal failure reservation requires inspection"
+            ) from exc
+
     def terminal_work_done(self, run_key):
         """Return true only after the bound worker's exact turn is safely idle.
 

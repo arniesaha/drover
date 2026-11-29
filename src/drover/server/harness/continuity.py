@@ -1100,6 +1100,67 @@ class FactoryObserverContinuity:
         if changed is None:
             raise ContinuityConflict("integration reservation fence changed")
 
+    def release_terminal_failure(self, run_id: str, *, session_id: str) -> bool:
+        """Release one untouched serialized run after its bound daemon errors.
+
+        The caller must first prove the exact coordinator session reached a
+        terminal failed/errored state. This method only releases that run's
+        still-reserved key; it never releases a successor, an owner action, or
+        an integration that has already produced a delivery receipt.
+        """
+        _text(run_id, "run_id", 191)
+        _text(session_id, "session_id", 191)
+        with self._transaction(run_id) as (con, run):
+            if run["session_id"] != session_id:
+                raise ContinuityConflict("terminal failure session changed")
+            if run["delivery_role"] != "integration_serialized":
+                return False
+            if run["next_action_json"]:
+                raise ContinuityConflict("terminal failure has owner action")
+            receipt = con.execute(
+                "SELECT 1 FROM continuity_owner_action_intents WHERE run_id = ? LIMIT 1",
+                [run_id],
+            ).fetchone()
+            if receipt is not None:
+                raise ContinuityConflict("terminal failure has owner receipt")
+            reservation = _row(
+                con,
+                "SELECT * FROM continuity_integration_reservations WHERE repository = ? AND serialization_key = ?"
+                + (" FOR UPDATE" if is_postgres_connection(con) else ""),
+                [run["serialization_repository"], run["serialization_key"]],
+            )
+            if reservation is None:
+                raise ContinuityConflict("integration reservation is unavailable")
+            if reservation["state"] == "released":
+                if reservation["run_id"] == run_id:
+                    return False
+                raise ContinuityConflict("integration reservation changed")
+            if (
+                reservation["state"] != "reserved"
+                or reservation["run_id"] != run_id
+                or reservation["owner_id"] != run["authorized_owner_id"]
+                or reservation["generation"] != run["serialization_generation"]
+            ):
+                raise ContinuityConflict("integration reservation changed")
+            changed = con.execute(
+                """UPDATE continuity_integration_reservations
+                   SET state = 'released', released_at = ?
+                 WHERE repository = ? AND serialization_key = ? AND run_id = ?
+                   AND owner_id = ? AND generation = ? AND state = 'reserved'
+                 RETURNING generation""",
+                [
+                    self.clock(),
+                    run["serialization_repository"],
+                    run["serialization_key"],
+                    run_id,
+                    run["authorized_owner_id"],
+                    run["serialization_generation"],
+                ],
+            ).fetchone()
+            if changed is None:
+                raise ContinuityConflict("integration reservation changed")
+            return True
+
     def initialize(
         self,
         *,

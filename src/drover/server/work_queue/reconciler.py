@@ -86,6 +86,18 @@ class QueueExecutionCoordinator:
                     and session.status
                     in {"completed", "failed", "errored", "terminated", "cancelled"}
                 ):
+                    # A prior signed coordinator run that terminally failed
+                    # cannot reach its native effect. Releasing is delegated
+                    # to the bridge, which rechecks the exact session and the
+                    # untouched continuity reservation before changing it.
+                    if session.status in {"failed", "errored"}:
+                        release_failure = getattr(
+                            self.service.harness,
+                            "release_terminal_work_failure",
+                            None,
+                        )
+                        if callable(release_failure):
+                            release_failure(link["run_key"])
                     request_key = identity(
                         "automatic-relaunch",
                         goal_id,
