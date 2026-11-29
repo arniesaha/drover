@@ -67,6 +67,14 @@ jobs:
       with:
         fetch-depth: 0
 
+    # PR #1050 was squash-merged, so its immutable pull head is not reachable
+    # from protected-main history.  The packet fixture clones this checkout
+    # shallowly and must be able to fetch its fixed source without network I/O.
+    - name: "Provision fixed #1051 source for packet tests"
+      run: |
+        git fetch --no-tags --depth=1 origin b31a59b135d74ea7da61c4a40a30c0610e10c2a7:refs/drover/pinned/github-event-successor-1051
+        test "$(git rev-parse refs/drover/pinned/github-event-successor-1051)" = "b31a59b135d74ea7da61c4a40a30c0610e10c2a7"
+
     - uses: actions/setup-node@v4
       with:
         node-version: "22"
