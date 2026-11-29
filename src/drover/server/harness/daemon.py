@@ -7,6 +7,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -27,7 +28,7 @@ from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Callable, Mapping
 from urllib.error import URLError
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 from urllib.request import Request, urlopen
 from uuid import UUID, uuid4
 
@@ -107,6 +108,7 @@ from drover.server.harness.worktree import (
 )
 from drover.server.providers.inventory import DetectedProvider, detect_provider_accounts
 from drover.server.runtime import RuntimeLayout
+from drover.server.web.listener import address_is_local
 
 if TYPE_CHECKING:
     from drover.config import AdvisoryContentConfig, DroverConfig
@@ -1508,6 +1510,43 @@ class HarnessDaemonState:
             },
             self.host_id,
         )
+
+
+def _bound_work_control_url(central_url: str | None) -> str | None:
+    """Return a loopback control URL only for this daemon's local hub.
+
+    A paired harness may register to a hub through this machine's Tailscale or
+    LAN address.  A bound stdio worker must still call the control API through
+    loopback: giving it the advertised address would turn a host-local bearer
+    into a remotely routable capability.  We therefore translate only a
+    literal IP that the current machine can bind, preserving its explicit
+    port.  Names and non-local addresses stay unavailable rather than being
+    guessed or routed remotely.
+    """
+    if not isinstance(central_url, str) or not central_url:
+        return None
+    try:
+        parsed = urlsplit(central_url)
+        port = parsed.port
+        address = ipaddress.ip_address(parsed.hostname or "")
+    except ValueError:
+        return None
+    if (
+        parsed.scheme != "http"
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+        or port is None
+        or not 1 <= port <= 65535
+    ):
+        return None
+    if address.is_loopback:
+        return f"http://127.0.0.1:{port}"
+    if not address_is_local(str(address)):
+        return None
+    return f"http://127.0.0.1:{port}"
 
 
 @dataclass
@@ -3219,13 +3258,14 @@ class HarnessRequestHandler(BaseHTTPRequestHandler):
             # This is a signed hub binding. The child receives only its own
             # run/item identity and speaks to the existing central control API
             # through a stdio MCP bridge; no additional MCP listener exists.
+            control_url = _bound_work_control_url(self.server.state.central_url)
             if (
-                self.server.state.central_url
+                control_url is not None
                 and work_continuity.goal_id is not None
                 and work_continuity.item_number is not None
             ):
                 child_environment.update(
-                    DROVER_WORK_CONTROL_URL=self.server.state.central_url,
+                    DROVER_WORK_CONTROL_URL=control_url,
                     DROVER_WORK_RUN_KEY=work_continuity.run_id.removeprefix("work-"),
                     DROVER_WORK_GOAL_ID=work_continuity.goal_id,
                     DROVER_WORK_ITEM_NUMBER=str(work_continuity.item_number),

@@ -99,6 +99,27 @@ acceptance-source, behavioral-check, or required-check head comparison.
 The local receipt validates this packet and its source regressions; neither is
 live acceptance.
 
+### Bound-work source provenance
+
+A bound work session receives an isolated worktree from the protected-main
+packet checkout so that it can consume the committed owner-held brief. That
+worktree is intentionally distinct from PR1050 head `b31a59b1…`: the packet
+did not exist at that earlier source. Before it tests, the bound work brief
+uses [prepare-live-source-checkout.py](prepare-live-source-checkout.py) to make
+a second, detached, clean checkout at that exact head under `~/scratch`, using
+only the assigned checkout's existing Git object database. The helper rejects
+a missing packet brief, a changed brief digest, an existing or overlapping
+destination, an unavailable pinned commit, or any source other than the exact
+head. It never fetches or accepts a caller-selected revision. The work and
+verifier still require current provider source/check facts at their deferred
+decision boundaries; the local checkout does not substitute for them.
+
+This changes the owner-held brief digest and packet manifest, not the reviewed
+GitHub acceptance profile or its revision. A future private installation must
+validate the new brief digest before a fresh launch. The existing blocked
+#1051 session remains immutable history and must not be resumed, rebound, or
+used as proof.
+
 ## Owner-held private configuration preparation
 
 The installed provider transport is authenticated **GitHub API POLLING**, never
