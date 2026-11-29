@@ -392,23 +392,6 @@ def test_run_starts_and_stops_live_recap_worker_with_summarizer_backend(
     events: list[tuple[str, str]] = []
     worker_configs: dict[str, object] = {}
 
-    class ImmediateStopEvent:
-        def __init__(self) -> None:
-            self._set = False
-
-        def clear(self) -> None:
-            self._set = False
-
-        def is_set(self) -> bool:
-            return self._set
-
-        def set(self) -> None:
-            self._set = True
-            events.append(("event", "set"))
-
-        def wait(self, _timeout=None) -> bool:
-            return True
-
     class RecordingWatcher:
         def __init__(self, **_kwargs) -> None:
             pass
@@ -466,7 +449,14 @@ def test_run_starts_and_stops_live_recap_worker_with_summarizer_backend(
         def stop(self) -> None:
             events.append(("live_recap", "stop"))
 
-    monkeypatch.setattr(server_main.threading, "Event", ImmediateStopEvent)
+    def stop_after_startup(signum, handler) -> None:
+        # Let the server create real worker threads. Replacing threading.Event
+        # process-wide also replaces Thread's internal startup signal, so a
+        # shutdown can attempt to join a thread before it has started.
+        if signum == server_main.signal.SIGTERM:
+            handler(signum, None)
+
+    monkeypatch.setattr(server_main.signal, "signal", stop_after_startup)
     monkeypatch.setattr(server_main, "IncomingWatcher", RecordingWatcher)
     monkeypatch.setattr(server_main, "operational_analyzers", lambda: ())
     monkeypatch.setattr(server_main, "AdvisoryWorker", RecordingAdvisoryWorker)
@@ -479,7 +469,6 @@ def test_run_starts_and_stops_live_recap_worker_with_summarizer_backend(
     monkeypatch.setattr(server_main, "LiveRecapWorker", RecordingLiveRecapWorker)
     monkeypatch.setattr(server_main, "_summarizer_backend_available", lambda _cfg: True)
     monkeypatch.setattr(server_main, "bootstrap", lambda **_kwargs: None)
-    monkeypatch.setattr(server_main.signal, "signal", lambda *_args: None)
     monkeypatch.setattr(
         server_main, "memory_store_available", lambda _path: memory_available
     )
