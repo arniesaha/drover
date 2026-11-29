@@ -738,8 +738,12 @@ class WorkService:
                         dispatch_target=(host, harness),
                     )
             goal_ref = scope.goal_label or f"milestone:{scope.milestone}"
+            # A new run has no launch failure of its own. The aggregate
+            # ``failures`` guard above still enforces the reviewed retry limit
+            # across earlier attempts, but copying it here would make a
+            # pre-dispatch deferral look like an uncertain daemon create.
             row = self.store.intent(
-                actor.principal, ref, goal_id, run_key, run_role, failures, goal_ref
+                actor.principal, ref, goal_id, run_key, run_role, 0, goal_ref
             )
             if binding is not None:
                 binding = self.store.bind_work_coordinator_launch(run_key, binding)
@@ -2175,6 +2179,15 @@ class WorkService:
         if action == "verified":
             provider.close(ref)
         elif action == "failed":
+            # A terminal coordinator error is authoritative evidence that this
+            # exact run will not reach a native effect. Release only its
+            # matching integration fence before a fresh automatic attempt can
+            # reserve the key; ordinary failures retain their existing path.
+            release_failure = getattr(
+                self.harness, "release_terminal_work_failure", None
+            )
+            if callable(release_failure):
+                release_failure(run_key)
             failures = (
                 max(
                     l["failure_count"]
