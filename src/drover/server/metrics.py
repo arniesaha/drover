@@ -306,6 +306,37 @@ def _with_push_status(body: str, *, include_detail: bool) -> str:
     return json.dumps(payload, sort_keys=True) + "\n"
 
 
+def _github_provider_ingestion_readiness(worker: Any) -> dict[str, Any]:
+    """Return bounded poller counters without exposing provider exceptions."""
+    cursor = "none; exact configured sources are rescanned"
+    unavailable = {
+        "source": "github_api_polling",
+        "state": "unavailable",
+        "last_error": "github_provider_ingestion_unavailable",
+    }
+    try:
+        health = worker.health()
+    except Exception:  # noqa: BLE001 - readiness must stay advisory
+        return unavailable
+    if not isinstance(health, Mapping) or health.get("source") != "github_api_polling":
+        return unavailable
+    result = {
+        "source": "github_api_polling",
+        "cursor": cursor if health.get("cursor") == cursor else "unavailable",
+    }
+    for key in ("observed", "advanced", "pending", "unavailable", "rejected"):
+        value = health.get(key)
+        result[key] = (
+            value
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0
+            else 0
+        )
+    result["last_error"] = (
+        "github_provider_ingestion_unavailable" if health.get("last_error") else None
+    )
+    return result
+
+
 def _label_value(value: object) -> str:
     return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
@@ -1308,6 +1339,11 @@ class MetricsCollector:
                 payload["github_webhook"] = github_worker.health()
             except Exception:  # noqa: BLE001 - receiver health is advisory
                 payload["github_webhook"] = {"state": "unavailable"}
+        ingestion_worker = getattr(self, "github_provider_ingestion_worker", None)
+        if ingestion_worker is not None and include_detail:
+            payload["github_provider_ingestion"] = _github_provider_ingestion_readiness(
+                ingestion_worker
+            )
         rule_worker = getattr(self, "work_item_rule_worker", None)
         if rule_worker is not None and include_detail:
             payload["work_item_rules"] = dict(rule_worker.health)

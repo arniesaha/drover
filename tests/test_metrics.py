@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import monotonic, sleep
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -65,6 +66,7 @@ from drover.server.web.app import _MetricsHandler
 from drover.server.web.auth import AuthSettings, mint_session
 from drover.server.web.credentials import CredentialStore
 from drover.server.web.ui import load_page
+from drover.server.work_queue.github_events import GitHubProviderIngestionWorker
 
 
 def _snapshot() -> dict:
@@ -393,6 +395,44 @@ def _make_collector(tmp_path) -> MetricsCollector:
         summarizer_report={},
         ttl_seconds=60,
     )
+
+
+def test_readyz_detail_projects_safe_github_provider_ingestion_health(
+    tmp_path, monkeypatch
+):
+    collector = _make_collector(tmp_path)
+    config = SimpleNamespace()
+    worker = GitHubProviderIngestionWorker(
+        SimpleNamespace(config=SimpleNamespace(github_provider_ingestion=config)),
+        config,
+    )
+    worker._record("observed", 2)
+    worker._iteration_error(RuntimeError("Bearer private-token must not escape"))
+    collector.github_provider_ingestion_worker = worker
+
+    status, detail = collector.render_readiness(include_detail=True)
+    health = json.loads(detail)["github_provider_ingestion"]
+    assert status == 200
+    assert health["source"] == "github_api_polling"
+    assert health["observed"] == 2
+    assert health["unavailable"] == 1
+    assert health["last_error"] == "github_provider_ingestion_unavailable"
+    assert "private-token" not in detail
+
+    _, public = collector.render_readiness(include_detail=False)
+    assert "github_provider_ingestion" not in json.loads(public)
+
+    monkeypatch.setattr(worker, "health", lambda: (_ for _ in ()).throw(RuntimeError()))
+    _, unavailable = collector.render_readiness(include_detail=True)
+    assert json.loads(unavailable)["github_provider_ingestion"] == {
+        "last_error": "github_provider_ingestion_unavailable",
+        "source": "github_api_polling",
+        "state": "unavailable",
+    }
+
+    del collector.github_provider_ingestion_worker
+    _, absent = collector.render_readiness(include_detail=True)
+    assert "github_provider_ingestion" not in json.loads(absent)
 
 
 def _make_event_collector(tmp_path) -> MetricsCollector:
