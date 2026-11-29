@@ -26,11 +26,12 @@ python3 -I "$packet_cwd/docs/quality-pilots/github-event-successor-1051/prepare-
   --assigned-cwd "$packet_cwd" --source-cwd "$source_cwd"
 ```
 
-The helper uses the assigned checkout's existing Git object database only: it
-does not fetch, accept a caller-selected revision, or alter either source. It
-requires the committed packet brief and then creates a detached checkout at
-`b31a59b135d74ea7da61c4a40a30c0610e10c2a7`; failure to materialize that exact
-clean checkout stops the work. Use that separate checkout for the profile's
+The helper requires the committed packet brief and then creates a detached
+checkout at `b31a59b135d74ea7da61c4a40a30c0610e10c2a7`. If a shallow assigned
+checkout lacks that object, it fetches only that fixed SHA from its existing
+`origin`, verifies the commit identity, and still rejects a caller-selected
+revision. It does not alter either checkout's files. Failure to materialize
+that exact clean checkout stops the work. Use that separate checkout for the profile's
 named focused regressions and retain their exit, JUnit, and log-hash
 observations. The existing `run-proof.py` remains outside the candidate and is
 invoked from the packet checkout against this `source_cwd` after the approved

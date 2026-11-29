@@ -12,7 +12,7 @@ REVISION = "c49ec466ff847983395ff32501bdf36f81b73c941cd2f58bf6eb61904b2bb438"
 GOAL = "github-event-successor-1051"
 ISSUE = "1051"
 BRIEF_REF = "docs/quality-pilots/github-event-successor-1051/owner-held-live-brief.md"
-BRIEF_SHA256 = "f0f8888700091e71ab105550666d7f5ce5328188809138235addf6c1a4d5a446"
+BRIEF_SHA256 = "42cf8def4092975733ba189db5965bb84060d7e8e5e88ef8e61eff3a265e314c"
 EXPECTED_INGESTION = {
     "enabled": True,
     "interval_seconds": 60,

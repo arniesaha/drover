@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -337,15 +338,54 @@ def test_1051_brief_requires_distinct_in_turn_updates(monkeypatch):
 def test_1051_brief_keeps_packet_provenance_separate_from_pinned_source(tmp_path):
     """The later packet brief cannot be mistaken for the earlier test source."""
     assigned = tmp_path / "assigned-packet"
-    subprocess.run(["git", "clone", "-q", str(ROOT), str(assigned)], check=True)
-    # The committed packet itself is the assigned checkout.  Do not copy it
-    # into a dirty clone: live launch requires the brief to be available from
-    # committed source, and this keeps the test valid after the packet lands.
+    subprocess.run(
+        ["git", "clone", "-q", "--depth", "1", ROOT.resolve().as_uri(), str(assigned)],
+        check=True,
+    )
+    # Stage the whole current packet in a clean synthetic commit.  This models
+    # a candidate assigned checkout before it lands, while --allow-empty keeps
+    # the fixture valid once that exact packet is already committed.
+    assigned_packet = assigned / PACKET.relative_to(ROOT)
+    shutil.copytree(PACKET, assigned_packet, dirs_exist_ok=True)
+    subprocess.run(
+        ["git", "-C", str(assigned), "add", str(PACKET.relative_to(ROOT))],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(assigned),
+            "-c",
+            "user.name=packet",
+            "-c",
+            "user.email=packet@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "packet brief",
+        ],
+        check=True,
+    )
     assert (
         subprocess.check_output(
             ["git", "-C", str(assigned), "rev-parse", "HEAD"], text=True
         ).strip()
         != PIN
+    )
+    assert (
+        subprocess.check_output(
+            ["git", "-C", str(assigned), "rev-parse", "--is-shallow-repository"],
+            text=True,
+        ).strip()
+        == "true"
+    )
+    assert (
+        subprocess.run(
+            ["git", "-C", str(assigned), "cat-file", "-e", f"{PIN}^{{commit}}"],
+            capture_output=True,
+        ).returncode
+        != 0
     )
     scratch = tmp_path / "scratch"
     scratch.mkdir()

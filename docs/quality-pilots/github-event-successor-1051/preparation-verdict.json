@@ -20,7 +20,7 @@
   "task_specific_owner_held_brief_required": true,
   "execution_checkout_brief_digest_pinned": true,
   "separate_pinned_behavioral_checkout_required": true,
-  "packet_brief_sha256": "f0f8888700091e71ab105550666d7f5ce5328188809138235addf6c1a4d5a446",
+  "packet_brief_sha256": "42cf8def4092975733ba189db5965bb84060d7e8e5e88ef8e61eff3a265e314c",
   "dedicated_execution_directory_required": true,
   "live_transport_verified": false,
   "live_accepted": 0
