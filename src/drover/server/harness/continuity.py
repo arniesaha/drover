@@ -1106,7 +1106,9 @@ class FactoryObserverContinuity:
         The caller must first prove the exact coordinator session reached a
         terminal failed/errored state. This method only releases that run's
         still-reserved key; it never releases a successor, an owner action, or
-        an integration that has already produced a delivery receipt.
+        an integration that has already produced a non-observational delivery
+        receipt. A completed observe-worker-start receipt records only that
+        the owner observed startup; it is not the candidate's final effect.
         """
         _text(run_id, "run_id", 191)
         _text(session_id, "session_id", 191)
@@ -1117,12 +1119,39 @@ class FactoryObserverContinuity:
                 return False
             if run["next_action_json"]:
                 raise ContinuityConflict("terminal failure has owner action")
-            receipt = con.execute(
-                "SELECT 1 FROM continuity_owner_action_intents WHERE run_id = ? LIMIT 1",
+            receipts = con.execute(
+                """SELECT receipt.wake_id, receipt.action_fingerprint, receipt.state,
+                inbox.state, inbox.action_json
+                FROM continuity_owner_action_intents AS receipt
+                LEFT JOIN factory_observer_inbox AS inbox
+                  ON inbox.event_id = receipt.wake_id AND inbox.run_id = receipt.run_id
+                WHERE receipt.run_id = ?""",
                 [run_id],
-            ).fetchone()
-            if receipt is not None:
-                raise ContinuityConflict("terminal failure has owner receipt")
+            ).fetchall()
+            for (
+                wake_id,
+                fingerprint,
+                receipt_state,
+                inbox_state,
+                action_json,
+            ) in receipts:
+                try:
+                    action = json.loads(action_json or "null")
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    action = None
+                # A completed, acknowledged start observation is durable
+                # bookkeeping, not a candidate effect. Every other receipt is
+                # an owner action whose externally visible result must retain
+                # the serialized reservation.
+                if not (
+                    receipt_state == "complete"
+                    and inbox_state == "acknowledged"
+                    and isinstance(action, dict)
+                    and action.get("type") == "observe_worker_start"
+                    and action.get("event_id") == wake_id
+                    and action.get("action_id") == fingerprint
+                ):
+                    raise ContinuityConflict("terminal failure has owner receipt")
             reservation = _row(
                 con,
                 "SELECT * FROM continuity_integration_reservations WHERE repository = ? AND serialization_key = ?"
