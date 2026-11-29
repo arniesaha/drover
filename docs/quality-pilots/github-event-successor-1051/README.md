@@ -242,8 +242,16 @@ this packet.
    scheduling the distinct verifier.
 4. Let installed API polling observe the exact configured item; do not POST a
    copied webhook payload and do not use a cron tick as a stage driver. Record
-   the poller health counters, source/profile/head, required-check rollup, and
-   resulting verifier run key. Confirm the verifier is distinct and terminal.
+   the authenticated detailed `GET /readyz?detail=1` field
+   `github_provider_ingestion`, source/profile/head, required-check rollup,
+   and resulting verifier run key. That field is present only while the
+   collector has the API-polling worker; it reports
+   `source: github_api_polling`, its cursor and observed/advanced/pending/
+   unavailable/rejected counters. An unavailable projection uses the bounded
+   `github_provider_ingestion_unavailable` marker rather than the worker's raw
+   exception text. This proves only that the installed collector returned a
+   worker-health snapshot; it is not a poll observation, task acceptance,
+   close, native effect, or ACK. Confirm the verifier is distinct and terminal.
 5. While the distinct bound verifier's structured turn is still running, that
    verifier itself must use its stdio MCP tool
    `drover_work_update(action="verified", evidence_key="check-run:<published-id>")`.
