@@ -445,6 +445,132 @@ def test_terminal_error_releases_only_its_serialized_fence_before_relaunch(
     assert fresh["session_id"] == "stub-session-2"
 
 
+def test_terminal_error_releases_serialized_fence_after_start_observation_receipt(
+    launch_path,
+):
+    """A completed start observation is not a terminal owner effect."""
+    service, bridge, registry, provider, harnessd = launch_path
+    _install_github_recovery_profile(service, bridge, provider)
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+
+    failed = service.launch(
+        "launch",
+        866,
+        "terminal-error-after-start-observed",
+        5,
+        actor=WorkActor("control:queue-execution", "nix"),
+    )
+    continuity = FactoryObserverContinuity(service.store.path)
+    run_id = "work-" + failed["run_key"]
+    lease = continuity.lease(run_id, owner_id="drover:owner/launch")
+    fence = {"owner_id": "drover:owner/launch", "owner_epoch": lease["owner_epoch"]}
+    start = continuity.consume(run_id, **fence)
+    assert start["type"] == "observe_worker_start"
+    continuity.action_intent(
+        run_id,
+        **fence,
+        wake_id=start["event_id"],
+        action_fingerprint=start["action_id"],
+        artifact="fixture:start-observed",
+    )
+    continuity.acknowledge(
+        run_id,
+        **fence,
+        event_id=start["event_id"],
+        checkpoint="start observed",
+    )
+
+    registry.update_session_status(failed["session_id"], "errored")
+    service.update(
+        "launch",
+        866,
+        failed["run_key"],
+        "failed",
+        actor=WorkActor("control:queue-execution", "nix"),
+    )
+
+    fresh = service.launch(
+        "launch",
+        866,
+        "fresh-after-start-observed-error",
+        5,
+        actor=WorkActor("control:queue-execution", "nix"),
+    )
+    assert fresh["session_id"] == "stub-session-2"
+    assert len(harnessd.requests) == 2
+
+
+def test_terminal_error_keeps_serialized_fence_after_non_observational_receipt(
+    launch_path,
+):
+    """A non-start owner receipt can represent an external action and stays fenced."""
+    service, _bridge, registry, provider, _harnessd = launch_path
+    _install_github_recovery_profile(service, service.harness, provider)
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+
+    failed = service.launch(
+        "launch",
+        866,
+        "terminal-error-after-owner-action",
+        5,
+        actor=WorkActor("control:queue-execution", "nix"),
+    )
+    continuity = FactoryObserverContinuity(service.store.path)
+    run_id = "work-" + failed["run_key"]
+    lease = continuity.lease(run_id, owner_id="drover:owner/launch")
+    fence = {"owner_id": "drover:owner/launch", "owner_epoch": lease["owner_epoch"]}
+    start = continuity.consume(run_id, **fence)
+    continuity.action_intent(
+        run_id,
+        **fence,
+        wake_id=start["event_id"],
+        action_fingerprint=start["action_id"],
+        artifact="fixture:start-observed",
+    )
+    continuity.acknowledge(
+        run_id,
+        **fence,
+        event_id=start["event_id"],
+        checkpoint="start observed",
+    )
+    waiting = continuity.report(
+        run_id,
+        source="fixture",
+        source_event_id="input-request",
+        subject=failed["session_id"],
+        sequence=1,
+        kind="worker_awaiting_input",
+        summary="fixture requires an owner action",
+    )
+    action = continuity.consume(run_id, **fence)
+    assert action["type"] == "request_input"
+    continuity.action_intent(
+        run_id,
+        **fence,
+        wake_id=waiting,
+        action_fingerprint=action["action_id"],
+        artifact="fixture:input-requested",
+    )
+    continuity.acknowledge(
+        run_id,
+        **fence,
+        event_id=waiting,
+        checkpoint="input requested",
+    )
+
+    registry.update_session_status(failed["session_id"], "errored")
+    with pytest.raises(
+        WorkDenied, match="terminal failure reservation requires inspection"
+    ):
+        service.update(
+            "launch",
+            866,
+            failed["run_key"],
+            "failed",
+            actor=WorkActor("control:queue-execution", "nix"),
+        )
+
+
 def test_automatic_retry_releases_prior_terminal_error_before_same_key_launch(
     launch_path,
 ):
