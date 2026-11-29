@@ -315,7 +315,9 @@ def test_work_coordinator_same_host_central_url_injects_loopback_mcp_route(
 
     assert status == 201
     environment = state.structured.starts[0][1]["environment"]
-    assert environment["DROVER_WORK_CONTROL_URL"] == "http://127.0.0.1:7080"
+    assert (
+        environment["DROVER_WORK_CONTROL_URL"] == "http://127.0.0.1:7080"
+    ), environment
     from drover.server.harness.structured.codex import _bound_work_mcp_overrides
     from drover.server.work_queue.worker_mcp import BoundWorkControl
 

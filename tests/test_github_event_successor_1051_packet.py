@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -339,39 +338,14 @@ def test_1051_brief_keeps_packet_provenance_separate_from_pinned_source(tmp_path
     """The later packet brief cannot be mistaken for the earlier test source."""
     assigned = tmp_path / "assigned-packet"
     subprocess.run(["git", "clone", "-q", str(ROOT), str(assigned)], check=True)
-    for name in (
-        "config_contract.py",
-        "owner-held-live-brief.md",
-        "prepare-live-source-checkout.py",
-    ):
-        shutil.copy2(
-            PACKET / name,
-            assigned / "docs/quality-pilots/github-event-successor-1051" / name,
-        )
-    subprocess.run(
-        [
-            "git",
-            "-C",
-            str(assigned),
-            "add",
-            "docs/quality-pilots/github-event-successor-1051",
-        ],
-        check=True,
-    )
-    subprocess.run(
-        [
-            "git",
-            "-C",
-            str(assigned),
-            "-c",
-            "user.name=packet",
-            "-c",
-            "user.email=packet@example.invalid",
-            "commit",
-            "-qm",
-            "packet brief",
-        ],
-        check=True,
+    # The committed packet itself is the assigned checkout.  Do not copy it
+    # into a dirty clone: live launch requires the brief to be available from
+    # committed source, and this keeps the test valid after the packet lands.
+    assert (
+        subprocess.check_output(
+            ["git", "-C", str(assigned), "rev-parse", "HEAD"], text=True
+        ).strip()
+        != PIN
     )
     scratch = tmp_path / "scratch"
     scratch.mkdir()
