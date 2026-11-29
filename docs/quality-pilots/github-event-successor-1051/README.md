@@ -34,11 +34,13 @@ has two separate jobs:
   identical prior check.
 
 `run-proof.py` writes source, lock hash, interpreter, JUnit counts, command
-arguments, and log hashes. It fails for a skipped, failed, or errored selected
-test. `publish-check.py` rejects a changed source, count, command shape, or
-invalid-result observation before it can use its token. These are source-level
-proof boundaries. They do not establish a live GitHub API-polling observation,
-a configured profile, a close, a native effect, or an ACK.
+identities and arguments, and log hashes. It fails for a skipped, failed, or
+errored selected test. Before it can use its token, `publish-check.py` rejects
+a changed source or count, a missing command identity, a command whose reviewed
+arguments do not match, missing log/lock metadata, or an invalid-result
+observation. These are source-level proof boundaries. They do not establish a
+live GitHub API-polling observation, a configured profile, a close, a native
+effect, or an ACK.
 
 The App `15368` check identity does **not** establish workflow identity. A
 repository writer with `checks: write` through that shared App could create a
@@ -51,6 +53,14 @@ an ambiguous match requires owner inspection rather than a new publication.
 The hosted proof's `postgres:17` service tag is floating rather than
 digest-pinned; this packet makes no measurement or reproducibility claim about
 future image contents.
+
+This packet is 1,481 added lines because it keeps a source-pinned profile,
+credential-free candidate runner, protected-main publisher, complete private
+configuration validator, committed brief, workflow, and packet-local tests
+independent from the accepted P1 and historical #1043 artifacts. Those older
+artifacts hard-code different issue, source, profile, and task contracts.
+Removing their duplicated-looking values would either couple this task to old
+proof or introduce a generic packet framework, neither of which is in scope.
 
 ## Fresh-session local verification
 
@@ -69,8 +79,8 @@ sh scripts/quality/preflight.sh --out "$scratch_root" \
   --then '{python}' -m pytest -p no:cacheprovider -q \
   tests/test_work_queue_launch_postgres.py::test_exact_github_recovery_retries_signed_sessionless_intent_once \
   tests/test_work_queue_launch_postgres.py::test_github_recovery_ignores_unrelated_offline_host \
-  tests/test_work_queue_launch_postgres.py::test_github_recovery_refuses_legacy_sessionless_peer",
-    "tests/test_work_queue_launch_postgres.py::test_same_key_event_launch_refuses_unbound_target_even_when_session_exists \
+  tests/test_work_queue_launch_postgres.py::test_github_recovery_refuses_legacy_sessionless_peer \
+  tests/test_work_queue_launch_postgres.py::test_same_key_event_launch_refuses_unbound_target_even_when_session_exists \
   tests/test_github_event_successor_1051_packet.py \
   --basetemp="$scratch_root/pytest"
 "$uv_bin" run --locked --extra dev --extra postgres python -m black --check \
@@ -245,17 +255,72 @@ this packet.
    current source and evidence before it can retain the verified outcome, one
    close, native wake, owner epoch, action receipt/fingerprint and ACK
    correlations.
-6. Replay the real provider observation and repeat the exact verified request.
-   Expect no second work/verifier pair, close, wake, receipt or ACK. For the
-   owner-approved isolated crash exercise, stop only after the native receipt
-   and before ACK, restart the owned component, and confirm reconciliation of
-   the exact receipt rather than a repeated effect. Preserve stale head,
-   revoked mapping, wrong App/check, failed check, failed verifier and
-   unauthorized-owner negatives with no close or ACK.
-7. A cap-two overlap needs one separately authorized second isolated task and
-   its own exact goal/mapping; it cannot borrow P1 or add an unreviewed mapping
-   to this packet. Under the sole integration owner, record both fences and
-   show the blocked task does not prevent the ready task from progressing.
+6. Use the isolated exercises below before a live replay or fault exercise.
+   They retain proof of the code contract but do not authorize or simulate a
+   live provider delivery. A live replay must record the same provider
+   delivery, source, check, run-key, wake, action-intent, receipt, and ACK
+   correlations without a second work/verifier pair, close, wake, effect, or
+   ACK.
+7. A genuine cap-two live exercise needs a separately authorized second exact
+   task and its own reviewed goal, mapping, profile, signed work/verifier
+   bindings, and owner fence. It cannot borrow P1, #1043, or an unreviewed
+   mapping. The owner must run both tasks concurrently, hold one at a real
+   blocked boundary, and retain both fences while the other advances.
+
+### Isolated acceptance-contract exercises
+
+After the same disposable PostgreSQL setup used above, run this exact command.
+It is a source-level fixture exercise only; it creates no GitHub delivery,
+live profile, work session, close, or owner effect. The JUnit receipt remains
+at `$scratch_root/event-contract.xml` and the fixture logs remain under
+`$scratch_root` after the trap stops the owned PostgreSQL cluster.
+
+```sh
+sh scripts/quality/preflight.sh --out "$scratch_root" \
+  --python "$UV_PROJECT_ENVIRONMENT/bin/python" \
+  --expect-worktree "$repo_root" --expect-base "$(git rev-parse HEAD)" \
+  --require-clean --profile focused-tests-pg \
+  --pg-dsn-env DROVER_TEST_POSTGRES_DSN --pg-expect-role "$(id -un)" \
+  --pg-expect-data-prefix "$scratch_root/pg" --pg-forbid-endpoint 5432 \
+  --then '{python}' -m pytest -p no:cacheprovider -q \
+  tests/test_work_queue_github_acceptance.py::test_signed_exact_head_ci_continues_opted_github_deferred_pair \
+  tests/test_work_queue_github_acceptance.py::test_host_deferred_close_recovery_redelivery_rebuilds_plain_evidence_outcome \
+  tests/test_work_queue_github_acceptance.py::test_opted_provider_poll_rescans_pending_ci_and_restarts_without_duplicate_pair \
+  tests/test_work_queue_github_acceptance.py::test_mismatched_behavioral_evidence_cannot_close \
+  tests/test_work_queue_github_acceptance.py::test_required_ci_negative_controls \
+  tests/test_work_queue_github_acceptance.py::test_stale_verdict_and_unfinished_verifier \
+  tests/test_work_queue_github_acceptance.py::test_wrong_repository_source_cannot_close \
+  tests/test_native_continuity_owner.py::test_github_owner_receipt_recovers_after_effect_before_ack \
+  tests/test_native_continuity_owner.py::test_concurrent_owner_kicks_do_not_spend_final_wake_before_claim \
+  tests/test_work_queue_execution.py::test_opt_in_execution_uses_launch_and_respects_budget_caps_and_kill_switch \
+  --junitxml="$scratch_root/event-contract.xml" \
+  --basetemp="$scratch_root/event-contract-pytest"
+```
+
+The signed-delivery and poller tests retain one exact work/verifier pair across
+duplicate or out-of-order delivery, a pending-to-green reread, and restart; the
+host-deferred test retains one close, one intent/outcome pair with current
+head/required-check/evidence facts, and one native wake after its injected
+post-close interruption. The native-owner test injects a crash after the
+effect and before ACK, then retains exactly one completed action intent and one
+effect while the restarted runner ACKs it. Its wrong wake, fingerprint, owner,
+and epoch observations remain delivered rather than being acknowledged. The
+provider tests retain no close for stale or wrong source, mismatched evidence,
+missing/skipped/pending/failed/wrong-App/wrong-head required checks, unfinished
+or resumed work, and wrong repository facts.
+
+`test_opt_in_execution_uses_launch_and_respects_budget_caps_and_kill_switch`
+tests the queue coordinator's global worker cap, and
+`test_concurrent_owner_kicks_do_not_spend_final_wake_before_claim` tests two
+isolated continuity runs sharing one owner slot. They are not a genuine cap-two
+GitHub native-owner overlap: no existing isolated fixture configures two
+independent GitHub-event goals with a shared native-owner capacity and records
+one blocked task progressing alongside another. The minimal missing capability
+is an owner-controlled two-goal isolated configuration fixture with a shared
+native-owner capacity/fence ledger and an integration test that retains both
+task correlations. It is not added here because it would extend the owner-runner
+capacity model. Until that capability and a separately authorized live exercise
+exist, cap-two acceptance remains unproven.
 
 The service supports `POST /work/bind_existing` only after a separately
 installed exact binding and takes *only* `{"goal_id", "number"}`. It is not a

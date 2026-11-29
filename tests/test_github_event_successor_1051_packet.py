@@ -23,7 +23,46 @@ def _proof(source=PIN):
     return {
         "source": source,
         "passed": True,
-        "commands": [{"returncode": 0}] * 3,
+        "lock_sha256": "a" * 64,
+        "interpreter": "/isolated/venv/bin/python",
+        "commands": [
+            {
+                "id": "structural-boundaries",
+                "argv": ["-I", "scripts/quality/boundaries.py"],
+                "returncode": 0,
+                "log_sha256": "b" * 64,
+            },
+            {
+                "id": "signed-target-recovery",
+                "argv": [
+                    "-m",
+                    "pytest",
+                    "-q",
+                    "-p",
+                    "no:cacheprovider",
+                    "tests/test_work_queue_launch_postgres.py::test_exact_github_recovery_retries_signed_sessionless_intent_once",
+                    "tests/test_work_queue_launch_postgres.py::test_github_recovery_ignores_unrelated_offline_host",
+                    "tests/test_work_queue_launch_postgres.py::test_github_recovery_refuses_legacy_sessionless_peer",
+                    "tests/test_work_queue_launch_postgres.py::test_same_key_event_launch_refuses_unbound_target_even_when_session_exists",
+                    "--basetemp=/isolated/pytest",
+                    "--junitxml=/isolated/results.xml",
+                ],
+                "returncode": 0,
+                "log_sha256": "c" * 64,
+            },
+            {
+                "id": "wrong-source-publisher-rejection",
+                "argv": [
+                    "-c",
+                    "assert proof['source'] == 'wrong_source'",
+                    "/trusted/publish-check.py",
+                    "/trusted/profile-candidate.json",
+                    "/isolated/invalid-proof.json",
+                ],
+                "returncode": 0,
+                "log_sha256": "d" * 64,
+            },
+        ],
         "counts": {"tests": 5, "skipped": 0, "errors": 0, "failures": 0},
         "invalid_result_rejected": {"case": "wrong_source", "rejected": True},
     }
@@ -127,6 +166,9 @@ def test_1051_profile_marker_publisher_and_workflow_are_source_pinned(tmp_path):
     assert payload["head_sha"] == PIN and payload["external_id"] == profile.revision
     assert _publish(tmp_path, _proof(MERGE_COMMIT)).returncode != 0
     assert _publish(tmp_path, _proof("0" * 40)).returncode != 0
+    wrong_command = _proof()
+    wrong_command["commands"][1]["argv"][5] = "tests/test_unreviewed.py::test_anything"
+    assert _publish(tmp_path, wrong_command).returncode != 0
 
     workflow = yaml.load(
         (ROOT / ".github/workflows/github-event-successor-1051.yml").read_text(),

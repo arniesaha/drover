@@ -84,19 +84,22 @@ assert r.returncode != 0, r.stdout + r.stderr
 print(json.dumps({'case': 'wrong_source', 'rejected': True}))
 """
     commands = [
-        ["-I", "scripts/quality/boundaries.py"],
-        pytest_args,
-        [
-            "-c",
-            invalid_rejection_code,
-            str(ROOT / "publish-check.py"),
-            str(ROOT / "profile-candidate.json"),
-            str(invalid_path),
-        ],
+        ("structural-boundaries", ["-I", "scripts/quality/boundaries.py"]),
+        ("signed-target-recovery", pytest_args),
+        (
+            "wrong-source-publisher-rejection",
+            [
+                "-c",
+                invalid_rejection_code,
+                str(ROOT / "publish-check.py"),
+                str(ROOT / "profile-candidate.json"),
+                str(invalid_path),
+            ],
+        ),
     ]
     results = []
     invalid_result_rejected = None
-    for index, args in enumerate(commands):
+    for index, (command_id, args) in enumerate(commands):
         result = subprocess.run(
             [a.python, *args],
             cwd=source,
@@ -109,6 +112,7 @@ print(json.dumps({'case': 'wrong_source', 'rejected': True}))
         (output / f"command-{index}.log").write_text(log)
         results.append(
             {
+                "id": command_id,
                 "argv": args,
                 "returncode": result.returncode,
                 "log_sha256": hashlib.sha256(log.encode()).hexdigest(),
