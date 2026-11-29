@@ -96,6 +96,9 @@ final class CapabilityJourneyUITests: XCTestCase {
         let project = app.buttons["project, Git repository, folder"]
         XCTAssertTrue(project.waitForExistence(timeout: 5))
         project.tap()
+        // The root screen retains the same use control while the destination
+        // loads. Wait for project-only fixture content before choosing.
+        XCTAssertTrue(app.buttons["Sources, folder"].waitForExistence(timeout: 5))
         let useFolder = app.buttons["folder-browser-use"]
         XCTAssertTrue(useFolder.waitForExistence(timeout: 5))
         XCTAssertTrue(useFolder.isEnabled)
