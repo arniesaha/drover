@@ -28,6 +28,20 @@ head, behavioral check, and evidence; its owner epoch is read from the native
 continuity status immediately before the owner action. It is never supplied by
 a caller or copied from P1.
 
+## Prepared successor, not an outcome
+
+Issue #1051 is the fresh signed-target successor packet. It pins PR #1050's
+actual pull head `b31a59b135d74ea7da61c4a40a30c0610e10c2a7`; merged runtime
+`7940b8077c8f4a294dcda5073286d93159c34917` is separate provenance and cannot
+substitute for that head. The reviewed packet is
+[`github-event-successor-1051`](../quality-pilots/github-event-successor-1051/README.md).
+It prepares an `independent_check` profile, credential-free proof and separate
+protected-main publisher, a committed task brief, and an inert private-config
+projection. It does not install a goal, create a check, launch work, recover
+the two historical #1043 sessionless intents, close an issue, or acknowledge a
+native receipt. Its source proof and configuration validation are not live
+event-chain acceptance.
+
 ## What the installed path can and cannot ingest
 
 `GitHubWebhookReceiver` accepts a GitHub-signed `pull_request`,
