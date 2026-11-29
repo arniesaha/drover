@@ -469,6 +469,9 @@ def test_run_starts_and_stops_live_recap_worker_with_summarizer_backend(
     monkeypatch.setattr(server_main, "LiveRecapWorker", RecordingLiveRecapWorker)
     monkeypatch.setattr(server_main, "_summarizer_backend_available", lambda _cfg: True)
     monkeypatch.setattr(server_main, "bootstrap", lambda **_kwargs: None)
+    # Analytical parquet bootstrap is an unrelated daemon thread. Keep this
+    # recap lifecycle test from writing into the fixture after shutdown.
+    monkeypatch.setattr(server_main, "_bind_legacy_parquet_views", lambda _cfg: False)
     monkeypatch.setattr(
         server_main, "memory_store_available", lambda _path: memory_available
     )
