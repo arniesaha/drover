@@ -15,6 +15,7 @@ from test_work_queue_execution import service
 from test_work_queue_local_candidates import _deferred_completion_service
 from test_work_queue_transport import transport
 
+from drover.server.harness import daemon as harness_daemon
 from drover.server.web.app import start_metrics_server
 from drover.server.web.auth import AuthSettings
 from drover.server.web.credentials import CredentialStore
@@ -172,8 +173,8 @@ def _stdio_request(process, request):
             return response
 
 
-def test_bound_stdio_child_lists_tools_and_defers_through_existing_hub(
-    tmp_path, pg_control_path
+def test_bound_stdio_child_uses_same_host_injected_loopback_control(
+    monkeypatch, tmp_path, pg_control_path
 ):
     scope, _provider, harness, service, worker, work = _deferred_completion_service(
         tmp_path, pg_control_path
@@ -194,7 +195,17 @@ def test_bound_stdio_child_lists_tools_and_defers_through_existing_hub(
         collector=type("Collector", (), {"work_control": service})(),
         auth=auth,
     )
-    url = f"http://127.0.0.1:{httpd.server_port}"
+    # The hub advertises its same-host Tailscale address to harnessd.  The
+    # launcher must translate that address to the control API's loopback route
+    # before the real stdio child reads its bound environment.
+    advertised_url = f"http://100.95.157.24:{httpd.server_port}"
+    monkeypatch.setattr(
+        harness_daemon,
+        "address_is_local",
+        lambda host: host == "100.95.157.24",
+    )
+    url = harness_daemon._bound_work_control_url(advertised_url)
+    assert url == f"http://127.0.0.1:{httpd.server_port}"
     source_root = Path(__file__).resolve().parents[1] / "src"
     environment = {
         "PATH": os.environ["PATH"],

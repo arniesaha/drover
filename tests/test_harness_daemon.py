@@ -274,6 +274,102 @@ def test_work_coordinator_session_scopes_bound_stdio_work_control(tmp_path):
     }
 
 
+def test_work_coordinator_same_host_central_url_injects_loopback_mcp_route(
+    monkeypatch, tmp_path
+):
+    """A locally assigned advertised hub address is never passed to the child."""
+    server, state, base_url = _start_test_server(tmp_path)
+    state.structured = _FakeStructuredManager(harness="codex")
+    state.host_token = "test-paired-host-bearer"
+    state.central_url = "http://100.95.157.24:7080"
+    monkeypatch.setattr(
+        harness_daemon,
+        "address_is_local",
+        lambda host: host == "100.95.157.24",
+        raising=False,
+    )
+    binding = {
+        "run_id": "work-" + "e" * 32,
+        "owner_id": "drover:owner/goal-native",
+        "authority_scope": "implementation",
+        "objective": "complete the bound work",
+        "goal_id": "native-canary-924-848",
+        "item_number": 41,
+        "binding_signature": "opaque-hub-signature",
+    }
+    try:
+        status, _ = _json_request(
+            f"{base_url}/sessions",
+            payload={
+                "harness": "codex",
+                "mode": "structured",
+                "cwd": str(tmp_path),
+                "prompt": "complete the bound work",
+                "work_coordinator_continuity": binding,
+            },
+        )
+    finally:
+        state.pty.close_all()
+        server.shutdown()
+        server.server_close()
+
+    assert status == 201
+    environment = state.structured.starts[0][1]["environment"]
+    assert (
+        environment["DROVER_WORK_CONTROL_URL"] == "http://127.0.0.1:7080"
+    ), environment
+    from drover.server.harness.structured.codex import _bound_work_mcp_overrides
+    from drover.server.work_queue.worker_mcp import BoundWorkControl
+
+    assert BoundWorkControl.from_environment(environment).control_url == (
+        "http://127.0.0.1:7080"
+    )
+    assert _bound_work_mcp_overrides(environment)
+    assert not _bound_work_mcp_overrides(
+        {**environment, "DROVER_WORK_CONTROL_URL": "http://100.95.157.24:7080"}
+    )
+
+
+def test_work_coordinator_remote_central_url_does_not_inject_mcp_route(
+    monkeypatch, tmp_path
+):
+    server, state, base_url = _start_test_server(tmp_path)
+    state.structured = _FakeStructuredManager(harness="codex")
+    state.host_token = "test-paired-host-bearer"
+    state.central_url = "http://100.95.157.24:7080"
+    monkeypatch.setattr(
+        harness_daemon, "address_is_local", lambda _host: False, raising=False
+    )
+    binding = {
+        "run_id": "work-" + "f" * 32,
+        "owner_id": "drover:owner/goal-native",
+        "authority_scope": "implementation",
+        "objective": "complete the bound work",
+        "goal_id": "native-canary-924-848",
+        "item_number": 41,
+        "binding_signature": "opaque-hub-signature",
+    }
+    try:
+        status, _ = _json_request(
+            f"{base_url}/sessions",
+            payload={
+                "harness": "codex",
+                "mode": "structured",
+                "cwd": str(tmp_path),
+                "prompt": "complete the bound work",
+                "work_coordinator_continuity": binding,
+            },
+        )
+    finally:
+        state.pty.close_all()
+        server.shutdown()
+        server.server_close()
+
+    assert status == 201
+    environment = state.structured.starts[0][1]["environment"]
+    assert "DROVER_WORK_CONTROL_URL" not in environment
+
+
 def test_work_coordinator_prompt_names_the_resolved_isolated_worktree(tmp_path):
     server, state, base_url = _start_test_server(tmp_path)
     state.structured = _FakeStructuredManager(harness="codex")

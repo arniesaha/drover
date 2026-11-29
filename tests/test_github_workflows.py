@@ -354,6 +354,22 @@ def test_public_pr_workflows_stay_github_hosted() -> None:
     assert "workflow_dispatch" in python_ci["on"]
 
 
+def test_ci_provisions_the_fixed_1051_head_for_shallow_packet_checks() -> None:
+    steps = load_workflow("ci.yml")["jobs"]["build-and-test"]["steps"]
+    provision = next(
+        step
+        for step in steps
+        if step.get("name") == "Provision fixed #1051 source for packet tests"
+    )
+    pinned_ref = "refs/drover/pinned/github-event-successor-1051"
+    pin = "b31a59b135d74ea7da61c4a40a30c0610e10c2a7"
+    assert provision["run"] == (
+        f"git fetch --no-tags --depth=1 origin {pin}:{pinned_ref}\n"
+        f'test "$(git rev-parse {pinned_ref})" = "{pin}"\n'
+    )
+    assert steps.index(steps[0]) < steps.index(provision)
+
+
 def test_public_workflows_select_expensive_suites_from_changed_paths() -> None:
     python_ci = load_workflow("ci.yml")
     ios_ci = load_workflow("ios.yml")
