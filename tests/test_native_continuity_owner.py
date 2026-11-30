@@ -410,6 +410,46 @@ def test_owner_wake_launches_one_hub_native_owner_turn(tmp_path):
     assert store.status(run_id)["owner"]["live"]
 
 
+def test_owner_launch_binds_bearer_before_proxy_create(tmp_path, monkeypatch):
+    runner, collector, _store, _run_id, _clock = _runner(tmp_path)
+    scope = runner.config.goals[0]
+    competing = NativeOwnerRunner(
+        collector,
+        runner.config,
+        credential_store=runner.credentials,
+        clock=runner.clock,
+    )
+    original_create = collector.proxy_create_harness_session
+    competing_attempted = False
+
+    def create_after_competing_attempt(host_id, payload):
+        nonlocal competing_attempted
+        # A separate runner reaches the same persisted owner link while the
+        # first remote create is in flight. It must neither create a second
+        # session nor revoke the bearer already injected into this payload.
+        if not competing_attempted:
+            competing_attempted = True
+            assert competing._session(scope) is None
+        assert runner.credentials.find_active(payload["continuity_owner_bearer"])
+        return original_create(host_id, payload)
+
+    monkeypatch.setattr(
+        collector, "proxy_create_harness_session", create_after_competing_attempt
+    )
+
+    session_id = runner._session(scope)
+
+    assert session_id is not None
+    assert len(collector.launches) == 1
+    link = runner._link(scope)
+    active = runner.credentials.find_active(
+        collector.launches[0][1]["continuity_owner_bearer"]
+    )
+    assert active is not None
+    assert link["credential_id"] == active.id
+    assert link["session_id"] == session_id
+
+
 def test_recovery_owner_bearer_rotates_only_for_the_missing_link(tmp_path):
     runner, collector, _store, _run_id, _clock = _runner(tmp_path)
     assert runner.process_once() == 1
@@ -1251,7 +1291,7 @@ def test_expired_sent_claim_without_receipt_remains_fenced(tmp_path):
     ]
 
 
-def test_failed_owner_launches_exhaust_wake_once(tmp_path):
+def test_failed_owner_launch_remains_fenced_without_a_second_create(tmp_path):
     runner, collector, store, run_id, clock = _runner(tmp_path)
     collector.failed_launches = 3
 
@@ -1260,7 +1300,13 @@ def test_failed_owner_launches_exhaust_wake_once(tmp_path):
         clock.advance(delay)
 
     assert runner.process_once() == 0
-    assert len(collector.launches) == 3
+    # A non-success create may have reached the harness. Keep its bound
+    # credential/session identity for inspection instead of issuing a new
+    # bearer and creating a second owner session.
+    assert len(collector.launches) == 1
+    link = runner._link(runner.config.goals[0])
+    assert link["session_id"] is None
+    assert link["credential_id"] is not None
     assert store.status(run_id)["worker_state"] == "blocked:human"
     assert store.owner_runs("drover:owner/goal-native") == []
 
@@ -2687,10 +2733,10 @@ def test_worker_start_delivery_stalls_without_fixed_attempt_cutoff(tmp_path):
                 "attempts": 3,
             }
             if attempt == 4:
-                # The same durable wake/action remains the one stall signal;
-                # each failed launch retains that identity rather than creating
-                # another durable warning or another wake.
-                assert len(collector.launches) == 5
+                # The same durable wake/action remains the one stall signal.
+                # A non-success create keeps its bearer bound for inspection
+                # instead of creating another uncertain owner session.
+                assert len(collector.launches) == 1
                 assert len(status["events"]) == 1
                 break
         due = datetime.fromisoformat(event["next_delivery_at"])

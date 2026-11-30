@@ -258,14 +258,17 @@ class NativeOwnerRunner:
             link = self._replace_link(scope, link)
         if not launch:
             return None
+        # A persisted credential without a session records an uncertain create.
+        # Another runner must not rotate its bearer under a possibly live owner.
+        if link.get("credential_id"):
+            return None
         host = self._host_for(scope)
         if host is None:
             return None
-        credential, owner_token = self.credentials.issue(
-            scope="owner",
-            label="native continuity owner",
-            owner_id=link["owner_id"],
-        )
+        issued = self._reserve_launch_credential(scope, link)
+        if issued is None:
+            return None
+        credential, owner_token = issued
         payload = {
             "mode": "structured",
             "harness": scope.continuity_owner_harness,
@@ -274,8 +277,8 @@ class NativeOwnerRunner:
             "repo_name": scope.repo.split("/", 1)[1],
             "client_session_id": link["client_session_id"],
             "handoff_mode": "drover_native_continuity_owner",
-            # This token is intentionally launch-only: it is neither kept in
-            # the session registry nor recorded in the control plane.
+            # The bearer itself is launch-only. Its credential id is durably
+            # reserved before remote creation so it cannot be revoked mid-launch.
             "continuity_owner_bearer": owner_token,
         }
         if scope.continuity_owner_model:
@@ -304,6 +307,62 @@ class NativeOwnerRunner:
                 ],
             )
         return session_id
+
+    def _reserve_launch_credential(self, scope, link: dict):
+        """Bind a launch bearer to one empty owner-session link atomically.
+
+        Remote harness creation is uncertain. Persisting the credential id
+        before crossing that boundary makes the link the issuer fence: another
+        runner may inspect it, but cannot rotate the bearer already injected
+        into a session that may have been created.
+        """
+        owner_id = link["owner_id"]
+        expected_generation = int(link["generation"])
+        expected_client_session_id = link["client_session_id"]
+
+        def apply(credential, con) -> bool:
+            if con is None:
+                with self._transaction() as transaction:
+                    return apply_to_connection(transaction, credential.id)
+            return apply_to_connection(con, credential.id)
+
+        def apply_to_connection(con, credential_id: str) -> bool:
+            lock = " FOR UPDATE" if is_postgres_connection(con) else ""
+            row = con.execute(
+                """SELECT generation, client_session_id, session_id, credential_id
+                FROM continuity_owner_sessions
+                WHERE goal_id = ? AND owner_id = ?""" + lock,
+                [scope.goal_id, owner_id],
+            ).fetchone()
+            if (
+                row is None
+                or int(row[0]) != expected_generation
+                or row[1] != expected_client_session_id
+                or row[2] is not None
+                or row[3] is not None
+            ):
+                return False
+            updated = con.execute(
+                """UPDATE continuity_owner_sessions SET credential_id = ?, updated_at = ?
+                WHERE goal_id = ? AND owner_id = ? AND generation = ?
+                AND client_session_id = ? AND session_id IS NULL
+                AND credential_id IS NULL RETURNING owner_id""",
+                [
+                    credential_id,
+                    self.clock(),
+                    scope.goal_id,
+                    owner_id,
+                    expected_generation,
+                    expected_client_session_id,
+                ],
+            ).fetchone()
+            return updated is not None
+
+        return self.credentials.issue_owner_if_current(
+            label="native continuity owner",
+            owner_id=owner_id,
+            apply=apply,
+        )
 
     def _complete_finished_claim(self, scope, session_id: str) -> None:
         with control_plane_connection(self.path, timeout=5) as con:

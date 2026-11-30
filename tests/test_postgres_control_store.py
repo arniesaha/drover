@@ -1292,6 +1292,56 @@ def test_postgres_concurrent_host_issuance_keeps_one_active(postgres_control_sto
     assert sum(item.is_active for item in stores[0].list_all()) == 1
 
 
+def test_postgres_native_owner_launch_reserves_bearer_before_remote_create(
+    postgres_control_store, tmp_path, monkeypatch
+):
+    """A second runner cannot revoke an owner bearer during remote creation."""
+    import test_native_continuity_owner as native
+
+    from drover.server.control_store import close_control_store, configure_control_store
+    from drover.server.web.credentials import PostgresCredentialStore
+    from drover.server.work_queue.native_owner import NativeOwnerRunner
+
+    _, config = postgres_control_store
+    path = tmp_path / "control.duckdb"
+    configure_control_store(path, config)
+    monkeypatch.setenv("DROVER_HOST_STALE_AFTER_SECONDS", "7200")
+    monkeypatch.setenv("DROVER_HOST_OFFLINE_AFTER_SECONDS", "7200")
+    try:
+        runner, collector, _store, _run_id, _clock = native._runner(tmp_path)
+        credentials = PostgresCredentialStore(path)
+        runner.credentials = credentials
+        scope = runner.config.goals[0]
+        competing = NativeOwnerRunner(
+            collector,
+            runner.config,
+            credential_store=PostgresCredentialStore(path),
+            clock=runner.clock,
+        )
+        original_create = collector.proxy_create_harness_session
+
+        def create_after_competing_attempt(host_id, payload):
+            assert competing._session(scope) is None
+            assert credentials.find_active(payload["continuity_owner_bearer"])
+            return original_create(host_id, payload)
+
+        monkeypatch.setattr(
+            collector, "proxy_create_harness_session", create_after_competing_attempt
+        )
+        session_id = runner._session(scope)
+
+        assert session_id is not None
+        assert len(collector.launches) == 1
+        link = runner._link(scope)
+        active = credentials.find_active(
+            collector.launches[0][1]["continuity_owner_bearer"]
+        )
+        assert active is not None
+        assert (link["session_id"], link["credential_id"]) == (session_id, active.id)
+    finally:
+        close_control_store(path)
+
+
 def test_postgres_owner_credential_fence_serializes_generation_replacement(
     postgres_control_store, tmp_path, monkeypatch
 ):
