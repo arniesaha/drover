@@ -51,11 +51,6 @@ class LaunchRequest:
     command: tuple[str, ...] | None = None
     native_session_id: str | None = None
     environment: dict[str, str] | None = None
-    # A coordinator recovery can retain its signed harness session while
-    # asking a provider to create a fresh native child from the prior thread.
-    # This is deliberately opt-in: ordinary restart recovery keeps its native
-    # session exactly as before.
-    fork_native_session: bool = False
 
 
 @dataclass(frozen=True)

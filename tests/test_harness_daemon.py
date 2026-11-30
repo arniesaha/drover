@@ -4332,7 +4332,6 @@ def test_harnessd_recovery_restores_the_exact_bound_work_mcp_environment(tmp_pat
             "DROVER_WORK_GOAL_ID": "native-canary-924-848",
             "DROVER_WORK_ITEM_NUMBER": "41",
         }
-        assert state.structured.starts[0][1]["fork_native_session"] is True
     finally:
         state.pty.close_all()
         server.shutdown()

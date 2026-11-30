@@ -3689,15 +3689,6 @@ class HarnessRequestHandler(BaseHTTPRequestHandler):
                     finalize=self._finalize_structured_session,
                     native_session_id=native_session_id,
                     environment=child_environment or None,
-                    # A recovered bound Codex worker needs a fresh native
-                    # child so its one-session stdio MCP catalog is built
-                    # from the revalidated launch environment. The harness
-                    # session and signed binding stay fixed; the prior native
-                    # thread remains the auditable fork parent. Ordinary,
-                    # non-Codex, and native-owner recovery still resume.
-                    fork_native_session=(
-                        is_work_coordinator and session.harness == "codex"
-                    ),
                 )
                 if not self.server.state.structured.is_alive(session_id):
                     raise RuntimeError("recovered driver exited during startup")

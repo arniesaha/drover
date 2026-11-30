@@ -202,7 +202,6 @@ class StructuredSessionManager:
         finalize: Callable[[str, int], None],
         native_session_id: str | None = None,
         environment: dict[str, str] | None = None,
-        fork_native_session: bool = False,
     ) -> None:
         try:
             adapter = self.adapters.resolve(harness, operation="structured")
@@ -405,7 +404,6 @@ class StructuredSessionManager:
             cwd=cwd,
             native_session_id=native_session_id,
             environment=environment,
-            fork_native_session=fork_native_session,
         )
         entry.driver = (
             adapter.resume(request, emit)
