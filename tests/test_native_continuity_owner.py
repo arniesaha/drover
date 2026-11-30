@@ -2036,6 +2036,61 @@ def test_stale_owner_without_submitted_turn_is_fenced_recreated_and_acked(tmp_pa
     assert store.status(run_id)["inbox_counts"] == {"acknowledged": 1}
 
 
+@pytest.mark.parametrize(
+    ("handoff_mode", "model", "cwd"),
+    [
+        ("factory_observer", "owner-model", "/workspace/project"),
+        ("drover_native_continuity_owner", "foreign-model", "/workspace/project"),
+        ("drover_native_continuity_owner", "owner-model", "/workspace/foreign"),
+    ],
+)
+def test_foreign_session_with_native_owner_client_id_is_replaced_before_dispatch(
+    tmp_path, handoff_mode, model, cwd
+):
+    """A matching client id alone cannot bind an implementation worker as owner."""
+    runner, collector, _, run_id, _ = _runner(tmp_path)
+    scope = runner.config.goals[0].model_copy(
+        update={"continuity_owner_model": "owner-model"}
+    )
+    runner.config = SimpleNamespace(goals=[scope])
+    link = runner._link(scope)
+    foreign = runner.registry.create_session(
+        session_id="foreign-implementation-session",
+        host_id="studio",
+        harness="codex",
+        command="codex",
+        status="running",
+        cwd=cwd,
+        mode="structured",
+        client_session_id=link["client_session_id"],
+        handoff_mode=handoff_mode,
+        model=model,
+    )
+    with control_plane_connection(runner.path) as con:
+        con.execute(
+            """UPDATE continuity_owner_sessions SET session_id = ?
+            WHERE goal_id = ? AND owner_id = ?""",
+            [foreign.session_id, scope.goal_id, scope.continuity_owner_id],
+        )
+
+    assert runner.process_once() == 1
+    assert len(collector.launches) == 1
+    owner_session = runner.registry.session_by_client_id(
+        collector.launches[0][1]["client_session_id"]
+    )
+    assert owner_session is not None
+    assert owner_session.session_id != foreign.session_id
+    assert owner_session.handoff_mode == "drover_native_continuity_owner"
+    assert owner_session.harness == scope.continuity_owner_harness
+    assert owner_session.cwd == scope.execution_cwds["studio"]
+    assert collector.launches[0][1]["model"] == "owner-model"
+    assert collector.turn_attempts[0][0] == owner_session.session_id
+    assert runner.registry.get_session(foreign.session_id).status == "running"
+    assert runner.continuity.status(run_id)["owner_handoff"]["state"] == (
+        "acknowledgement_required"
+    )
+
+
 def test_terminal_failed_owner_turn_is_replaced_before_redelivery(tmp_path):
     runner, collector, _, _, clock = _runner(tmp_path)
 
