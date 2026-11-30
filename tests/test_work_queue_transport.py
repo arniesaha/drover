@@ -9,10 +9,10 @@ import pytest
 import requests
 from test_work_queue_execution import ACTOR, launch, service, update
 
-from drover.server.mcp.server import build_mcp_server
+from drover.schema import bootstrap
 from drover.server.harness.registry import HarnessRegistry
 from drover.server.harness.work_coordinator import sign_work_coordinator_continuity
-from drover.schema import bootstrap
+from drover.server.mcp.server import build_mcp_server
 from drover.server.web.app import start_metrics_server
 from drover.server.web.auth import AuthSettings
 from drover.server.web.credentials import CredentialStore
