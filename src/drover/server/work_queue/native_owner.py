@@ -1447,6 +1447,50 @@ class NativeOwnerRunner:
                 )
         return turn_id
 
+    def _record_first_delivery_failure(
+        self, run_id: str, wake_id: str | None, category: str | None
+    ) -> None:
+        """Retain one safe failure category after a consumed wake cannot progress.
+
+        The runner's in-memory pass report is intentionally short-lived.  Once
+        a delivery reaches its retry budget, an operator still needs to know
+        the first post-consume boundary that failed without retaining a remote
+        response body or exception text.  The action ID remains immutable; the
+        bounded annotation is diagnostic only and is ignored by delivery.
+        """
+        if wake_id is None or category not in {
+            "owner_session_unavailable",
+            "owner_claim_unavailable",
+            "owner_turn_submit_failed",
+            "github_receipt_not_settled",
+        }:
+            return
+        with self._transaction() as con:
+            row = con.execute(
+                """SELECT action_json FROM factory_observer_inbox
+                WHERE run_id = ? AND event_id = ? AND state = 'delivered'""",
+                [run_id, wake_id],
+            ).fetchone()
+            if row is None:
+                return
+            try:
+                action = json.loads(row[0] or "null")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return
+            if not isinstance(action, dict) or "delivery_diagnostic" in action:
+                return
+            action["delivery_diagnostic"] = {
+                "first_failure": category,
+                "recorded_at": self.clock().isoformat(),
+            }
+            con.execute(
+                "UPDATE factory_observer_inbox SET action_json = ? WHERE event_id = ? AND state = 'delivered'",
+                [
+                    json.dumps(action, sort_keys=True, separators=(",", ":")),
+                    wake_id,
+                ],
+            )
+
     @staticmethod
     def _prompt(scope, run_id: str, owner_id: str, epoch: int, action: dict) -> str:
         m2_handoff = action.get("m2_ack_pending") is True
@@ -1663,6 +1707,8 @@ class NativeOwnerRunner:
         )
         if action is None:
             return blocked("delivery_not_due")
+        if report is not None:
+            report["consumed_wake_id"] = action["event_id"]
         if action.get("type") == "acknowledge_github_acceptance":
             settled = self._settle_github_acceptance(
                 scope, run_id, action, lease["owner_epoch"]
@@ -1805,6 +1851,12 @@ class NativeOwnerRunner:
                 finally:
                     self._active_run_report = None
                 run["state"] = "dispatched" if delivered else "not_dispatched"
+                if not delivered:
+                    self._record_first_delivery_failure(
+                        run_id,
+                        run.get("consumed_wake_id"),
+                        run.get("blocked_reason"),
+                    )
                 dispatched += int(delivered)
         if report["state"] == "running":
             report["state"] = "complete"

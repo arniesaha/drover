@@ -293,6 +293,21 @@ There is an important operational distinction between the aggregate
   inspect the specific run's continuity endpoint rather than inferring run
   health from the aggregate model.
 
+Run-level results also expose a bounded `acknowledged_events` page. It keeps an
+acknowledged event's ID, report, action ID, native action-intent state and
+effect-recorded marker, plus its owner-claim correlation when one exists. This
+is the evidence to join an exact wake to its durable receipt and ACK when a
+different wake later exhausts. It is read-only: it does not make an exhausted
+delivery successful, turn a receipt into acceptance, or reconstruct historical
+per-attempt owner errors that were never retained.
+
+For a wake that was consumed but cannot cross one of the bounded native-owner
+handoff boundaries, its normal event record retains one `delivery_diagnostic`
+category and timestamp. The first category is preserved through redelivery and
+exhaustion; it excludes remote response bodies, credentials, and exception
+text. It is an operator diagnostic, not a retry override or an acceptance
+signal.
+
 ### Model Context Protocol (MCP) Read Tool
 
 AI agents and assistants can query `drover_continuity_status` to receive the
