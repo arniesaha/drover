@@ -287,26 +287,82 @@ class NativeOwnerRunner:
             host.host_id, payload
         )
         if not 200 <= status < 300:
+            observed = self.registry.session_by_client_id(link["client_session_id"])
+            if observed is not None and self._matches_native_owner_session(
+                scope, link, observed
+            ):
+                return self._record_launch_session(
+                    scope, link, credential.id, observed.session_id
+                )
+            if self._create_was_rejected_before_remote(status, body, host.host_id):
+                self._clear_rejected_launch_credential(scope, link, credential.id)
             return None
         session_id = str(json.loads(body).get("session_id") or "")
         if not session_id:
             return None
+        return self._record_launch_session(scope, link, credential.id, session_id)
+
+    @staticmethod
+    def _create_was_rejected_before_remote(
+        status: int, body: str, host_id: str
+    ) -> bool:
+        """Recognize only proxy refusals emitted before a harness POST."""
+        try:
+            payload = json.loads(body)
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(payload, dict):
+            return False
+        error = payload.get("error")
+        return (status == 404 and error == f"unknown harness host: {host_id}") or (
+            status == 502 and error == f"relay host is not responding: {host_id}"
+        )
+
+    def _clear_rejected_launch_credential(
+        self, scope, link: dict, credential_id: str
+    ) -> bool:
+        """Release one locally refused create without touching an uncertain one."""
+        if not self.credentials.revoke_owner_credential(
+            link["owner_id"], credential_id
+        ):
+            return False
         with self._transaction() as con:
-            con.execute(
-                """UPDATE continuity_owner_sessions SET session_id = ?, credential_id = ?,
-                updated_at = ? WHERE goal_id = ? AND owner_id = ? AND generation = ?
-                AND client_session_id = ?""",
+            changed = con.execute(
+                """UPDATE continuity_owner_sessions SET credential_id = NULL, updated_at = ?
+                WHERE goal_id = ? AND owner_id = ? AND generation = ?
+                AND client_session_id = ? AND session_id IS NULL
+                AND credential_id = ? RETURNING owner_id""",
                 [
-                    session_id,
-                    credential.id,
                     self.clock(),
                     scope.goal_id,
                     link["owner_id"],
                     link["generation"],
                     link["client_session_id"],
+                    credential_id,
                 ],
-            )
-        return session_id
+            ).fetchone()
+        return changed is not None
+
+    def _record_launch_session(
+        self, scope, link: dict, credential_id: str, session_id: str
+    ) -> str | None:
+        with self._transaction() as con:
+            changed = con.execute(
+                """UPDATE continuity_owner_sessions SET session_id = ?, updated_at = ?
+                WHERE goal_id = ? AND owner_id = ? AND generation = ?
+                AND client_session_id = ? AND credential_id = ?
+                AND session_id IS NULL RETURNING owner_id""",
+                [
+                    session_id,
+                    self.clock(),
+                    scope.goal_id,
+                    link["owner_id"],
+                    link["generation"],
+                    link["client_session_id"],
+                    credential_id,
+                ],
+            ).fetchone()
+        return session_id if changed is not None else None
 
     def _reserve_launch_credential(self, scope, link: dict):
         """Bind a launch bearer to one empty owner-session link atomically.

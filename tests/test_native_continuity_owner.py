@@ -450,6 +450,79 @@ def test_owner_launch_binds_bearer_before_proxy_create(tmp_path, monkeypatch):
     assert link["session_id"] == session_id
 
 
+def test_precreate_refusal_releases_exact_bearer_for_a_later_owner_launch(
+    tmp_path, monkeypatch
+):
+    runner, collector, _store, _run_id, _clock = _runner(tmp_path)
+    scope = runner.config.goals[0]
+    original_create = collector.proxy_create_harness_session
+    payloads = []
+
+    def reject_then_create(host_id, payload):
+        payloads.append(payload)
+        if len(payloads) == 1:
+            return 404, json.dumps({"error": f"unknown harness host: {host_id}"})
+        return original_create(host_id, payload)
+
+    monkeypatch.setattr(collector, "proxy_create_harness_session", reject_then_create)
+
+    assert runner._session(scope) is None
+    refused = runner._link(scope)
+    assert refused["session_id"] is None
+    assert refused["credential_id"] is None
+    assert (
+        runner.credentials.find_active(payloads[0]["continuity_owner_bearer"]) is None
+    )
+
+    session_id = runner._session(scope)
+
+    assert session_id is not None
+    assert len(payloads) == 2
+    assert runner._link(scope)["session_id"] == session_id
+
+
+def test_uncertain_create_keeps_bearer_and_does_not_launch_again(tmp_path, monkeypatch):
+    runner, collector, _store, _run_id, _clock = _runner(tmp_path)
+    scope = runner.config.goals[0]
+    payloads = []
+
+    def uncertain_create(_host_id, payload):
+        payloads.append(payload)
+        return 503, json.dumps({"error": "hub continuity initialization failed"})
+
+    monkeypatch.setattr(collector, "proxy_create_harness_session", uncertain_create)
+
+    assert runner._session(scope) is None
+    first_link = runner._link(scope)
+    assert first_link["credential_id"] is not None
+    assert runner.credentials.find_active(payloads[0]["continuity_owner_bearer"])
+    assert runner._session(scope) is None
+    assert len(payloads) == 1
+    assert runner._link(scope) == first_link
+
+
+def test_uncertain_create_associates_observed_same_client_session(
+    tmp_path, monkeypatch
+):
+    runner, collector, _store, _run_id, _clock = _runner(tmp_path)
+    scope = runner.config.goals[0]
+    original_create = collector.proxy_create_harness_session
+
+    def created_but_reply_failed(host_id, payload):
+        _status, _body = original_create(host_id, payload)
+        return 503, json.dumps({"error": "hub continuity initialization failed"})
+
+    monkeypatch.setattr(
+        collector, "proxy_create_harness_session", created_but_reply_failed
+    )
+
+    session_id = runner._session(scope)
+
+    assert session_id is not None
+    assert len(collector.launches) == 1
+    assert runner._link(scope)["session_id"] == session_id
+
+
 def test_recovery_owner_bearer_rotates_only_for_the_missing_link(tmp_path):
     runner, collector, _store, _run_id, _clock = _runner(tmp_path)
     assert runner.process_once() == 1

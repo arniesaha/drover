@@ -1342,6 +1342,52 @@ def test_postgres_native_owner_launch_reserves_bearer_before_remote_create(
         close_control_store(path)
 
 
+def test_postgres_native_owner_retries_a_proven_precreate_refusal(
+    postgres_control_store, tmp_path, monkeypatch
+):
+    """A locally refused create releases only its own reserved bearer."""
+    import test_native_continuity_owner as native
+
+    from drover.server.control_store import close_control_store, configure_control_store
+    from drover.server.web.credentials import PostgresCredentialStore
+
+    _, config = postgres_control_store
+    path = tmp_path / "control.duckdb"
+    configure_control_store(path, config)
+    monkeypatch.setenv("DROVER_HOST_STALE_AFTER_SECONDS", "7200")
+    monkeypatch.setenv("DROVER_HOST_OFFLINE_AFTER_SECONDS", "7200")
+    try:
+        runner, collector, _store, _run_id, _clock = native._runner(tmp_path)
+        credentials = PostgresCredentialStore(path)
+        runner.credentials = credentials
+        scope = runner.config.goals[0]
+        original_create = collector.proxy_create_harness_session
+        payloads = []
+
+        def reject_then_create(host_id, payload):
+            payloads.append(payload)
+            if len(payloads) == 1:
+                return 502, json.dumps(
+                    {"error": f"relay host is not responding: {host_id}"}
+                )
+            return original_create(host_id, payload)
+
+        monkeypatch.setattr(
+            collector, "proxy_create_harness_session", reject_then_create
+        )
+        assert runner._session(scope) is None
+        assert runner._link(scope)["credential_id"] is None
+        assert credentials.find_active(payloads[0]["continuity_owner_bearer"]) is None
+
+        session_id = runner._session(scope)
+
+        assert session_id is not None
+        assert len(payloads) == 2
+        assert runner._link(scope)["session_id"] == session_id
+    finally:
+        close_control_store(path)
+
+
 def test_postgres_owner_credential_fence_serializes_generation_replacement(
     postgres_control_store, tmp_path, monkeypatch
 ):
