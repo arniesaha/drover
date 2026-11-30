@@ -435,6 +435,59 @@ def test_readyz_detail_projects_safe_github_provider_ingestion_health(
     assert "github_provider_ingestion" not in json.loads(absent)
 
 
+def test_readyz_detail_projects_safe_native_owner_process_health(tmp_path, monkeypatch):
+    collector = _make_collector(tmp_path)
+    runner = SimpleNamespace(
+        observability=lambda: {
+            "state": "partial_failure",
+            "at": "2026-11-29T01:34:21+00:00",
+            "dispatched": 1,
+            "process_active": True,
+            "process_waiting": 1,
+            "runs": [
+                {
+                    "goal_id": "github-event-successor-1051",
+                    "run_id": "work-" + "a" * 64,
+                    "state": "failed",
+                    "error_type": "ContinuityConflict",
+                }
+            ],
+        }
+    )
+    collector.native_owner_runner = runner
+
+    status, detail = collector.render_readiness(include_detail=True)
+    health = json.loads(detail)["native_owner"]
+    assert status == 200
+    assert health["state"] == "partial_failure"
+    assert health["process_active"] is True
+    assert health["process_waiting"] == 1
+    assert health["runs"] == [
+        {
+            "goal_id": "github-event-successor-1051",
+            "run_id": "work-" + "a" * 64,
+            "state": "failed",
+            "error_type": "ContinuityConflict",
+        }
+    ]
+
+    _, public = collector.render_readiness(include_detail=False)
+    assert "native_owner" not in json.loads(public)
+
+    monkeypatch.setattr(
+        runner, "observability", lambda: (_ for _ in ()).throw(RuntimeError())
+    )
+    _, unavailable = collector.render_readiness(include_detail=True)
+    assert json.loads(unavailable)["native_owner"] == {
+        "last_error": "native_owner_unavailable",
+        "state": "unavailable",
+    }
+
+    del collector.native_owner_runner
+    _, absent = collector.render_readiness(include_detail=True)
+    assert "native_owner" not in json.loads(absent)
+
+
 def _make_event_collector(tmp_path) -> MetricsCollector:
     collector = _make_collector(tmp_path)
     registry = HarnessRegistry(collector.duckdb_path)

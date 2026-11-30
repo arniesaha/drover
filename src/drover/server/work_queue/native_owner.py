@@ -56,6 +56,9 @@ class NativeOwnerRunner:
         # also polls it. Serialize those two hub-local entry points so only a
         # claimed wake consumes one owner delivery slot.
         self._process_lock = threading.Lock()
+        self._observability_lock = threading.Lock()
+        self._process_active = False
+        self._process_waiting = 0
         self._last_process: dict = {"state": "not_run", "runs": []}
         # Signed M2 handoffs intentionally stop only this hub incarnation after
         # an exact receipt completes. A recreated runner then fences a successor
@@ -65,12 +68,15 @@ class NativeOwnerRunner:
 
     def observability(self) -> dict:
         """Return a sanitized snapshot of the most recent dispatch pass."""
-        return {
-            "state": self._last_process["state"],
-            "at": self._last_process.get("at"),
-            "dispatched": self._last_process.get("dispatched", 0),
-            "runs": [dict(run) for run in self._last_process["runs"]],
-        }
+        with self._observability_lock:
+            return {
+                "state": self._last_process["state"],
+                "at": self._last_process.get("at"),
+                "dispatched": self._last_process.get("dispatched", 0),
+                "process_active": self._process_active,
+                "process_waiting": self._process_waiting,
+                "runs": [dict(run) for run in self._last_process["runs"]],
+            }
 
     @contextmanager
     def _transaction(self):
@@ -1563,8 +1569,24 @@ class NativeOwnerRunner:
         # The durable claim protects restart/cross-hub recovery. This local
         # gate closes the in-process consume-then-claim race between a relay
         # post-ingest kick and the idle worker sweep.
-        with self._process_lock:
-            return self._process_once()
+        entered_process_lock = False
+        with self._observability_lock:
+            self._process_waiting += 1
+        try:
+            with self._process_lock:
+                with self._observability_lock:
+                    self._process_waiting -= 1
+                    self._process_active = True
+                    entered_process_lock = True
+                try:
+                    return self._process_once()
+                finally:
+                    with self._observability_lock:
+                        self._process_active = False
+        finally:
+            if not entered_process_lock:
+                with self._observability_lock:
+                    self._process_waiting -= 1
 
     def _process_once(self) -> int:
         dispatched = 0
@@ -1574,7 +1596,8 @@ class NativeOwnerRunner:
             "dispatched": 0,
             "runs": [],
         }
-        self._last_process = report
+        with self._observability_lock:
+            self._last_process = report
         for scope in self.config.goals:
             owner_id = self._owner(scope)
             if owner_id is None:

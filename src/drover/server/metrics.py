@@ -337,6 +337,59 @@ def _github_provider_ingestion_readiness(worker: Any) -> dict[str, Any]:
     return result
 
 
+def _native_owner_readiness(runner: Any) -> dict[str, Any]:
+    """Return bounded native-owner progress without exposing failure text."""
+    unavailable = {
+        "state": "unavailable",
+        "last_error": "native_owner_unavailable",
+    }
+    try:
+        health = runner.observability()
+    except Exception:  # noqa: BLE001 - readiness must stay advisory
+        return unavailable
+    if not isinstance(health, Mapping):
+        return unavailable
+    state = health.get("state")
+    if state not in {"not_run", "running", "complete", "partial_failure"}:
+        return unavailable
+    result: dict[str, Any] = {
+        "state": state,
+        "dispatched": (
+            health["dispatched"]
+            if isinstance(health.get("dispatched"), int)
+            and not isinstance(health["dispatched"], bool)
+            and health["dispatched"] >= 0
+            else 0
+        ),
+        "process_active": health.get("process_active") is True,
+        "process_waiting": (
+            health["process_waiting"]
+            if isinstance(health.get("process_waiting"), int)
+            and not isinstance(health["process_waiting"], bool)
+            and health["process_waiting"] >= 0
+            else 0
+        ),
+        "runs": [],
+    }
+    observed_at = health.get("at")
+    if isinstance(observed_at, str) and len(observed_at) <= 64:
+        result["at"] = observed_at
+    runs = health.get("runs")
+    if not isinstance(runs, list):
+        return result
+    for run in runs[:20]:
+        if not isinstance(run, Mapping):
+            continue
+        safe_run: dict[str, str] = {}
+        for key in ("goal_id", "run_id", "state", "error_type"):
+            value = run.get(key)
+            if isinstance(value, str) and len(value) <= 256:
+                safe_run[key] = value
+        if {"goal_id", "run_id", "state"}.issubset(safe_run):
+            result["runs"].append(safe_run)
+    return result
+
+
 def _label_value(value: object) -> str:
     return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
@@ -1344,6 +1397,9 @@ class MetricsCollector:
             payload["github_provider_ingestion"] = _github_provider_ingestion_readiness(
                 ingestion_worker
             )
+        native_owner_runner = getattr(self, "native_owner_runner", None)
+        if native_owner_runner is not None and include_detail:
+            payload["native_owner"] = _native_owner_readiness(native_owner_runner)
         rule_worker = getattr(self, "work_item_rule_worker", None)
         if rule_worker is not None and include_detail:
             payload["work_item_rules"] = dict(rule_worker.health)

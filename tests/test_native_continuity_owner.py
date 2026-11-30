@@ -1085,6 +1085,8 @@ def test_failed_fenced_run_does_not_starve_later_ready_run(tmp_path, monkeypatch
         "state": "partial_failure",
         "at": "2026-10-09T00:00:00+00:00",
         "dispatched": 1,
+        "process_active": False,
+        "process_waiting": 0,
         "runs": [
             {
                 "goal_id": "goal-native",
@@ -1099,6 +1101,49 @@ def test_failed_fenced_run_does_not_starve_later_ready_run(tmp_path, monkeypatch
             },
         ],
     }
+
+
+def test_native_owner_observability_shows_waiting_process_lock(tmp_path, monkeypatch):
+    """A detailed readiness reader can distinguish a held local process gate."""
+    runner, _, _, _, _ = _runner(tmp_path)
+    entered = threading.Event()
+    release = threading.Event()
+    second_attempted_lock = threading.Event()
+    original_lock = runner._process_lock
+
+    class ObservedLock:
+        def __enter__(self):
+            if entered.is_set():
+                second_attempted_lock.set()
+            return original_lock.__enter__()
+
+        def __exit__(self, *args):
+            return original_lock.__exit__(*args)
+
+    def hold_process():
+        entered.set()
+        assert release.wait(timeout=1)
+        return 0
+
+    monkeypatch.setattr(runner, "_process_lock", ObservedLock())
+    monkeypatch.setattr(runner, "_process_once", hold_process)
+    first = threading.Thread(target=runner.process_once)
+    second = threading.Thread(target=runner.process_once)
+    first.start()
+    assert entered.wait(timeout=1)
+    second.start()
+    try:
+        assert second_attempted_lock.wait(timeout=1)
+        assert runner.observability()["process_active"] is True
+        assert runner.observability()["process_waiting"] == 1
+    finally:
+        release.set()
+        first.join(timeout=1)
+        second.join(timeout=1)
+    assert not first.is_alive()
+    assert not second.is_alive()
+    assert runner.observability()["process_active"] is False
+    assert runner.observability()["process_waiting"] == 0
 
 
 def test_native_ack_requires_completed_intent_across_redelivery(tmp_path):
