@@ -489,7 +489,25 @@ class CodexDriver:
             ]
         kind = obj.get("type")
         if kind == "thread.started":
-            self._thread_id = obj.get("thread_id")
+            prior_thread_id = self._thread_id
+            child_thread_id = obj.get("thread_id")
+            # A recovered bound worker starts by forking its retained native
+            # parent so that Codex constructs the stdio MCP catalog from the
+            # revalidated launch environment.  Keep retrying that fork until
+            # Codex has actually acknowledged a distinct child.  Clearing the
+            # flag when the process merely starts (or when it emits malformed
+            # output) would turn a failed fork into an unsafe ordinary resume;
+            # never clearing it would fork every later turn.
+            if (
+                self._fork_native_session
+                and isinstance(child_thread_id, str)
+                and child_thread_id
+                and child_thread_id != prior_thread_id
+            ):
+                self._thread_id = child_thread_id
+                self._fork_native_session = False
+            elif isinstance(child_thread_id, str) and child_thread_id:
+                self._thread_id = child_thread_id
             return [
                 StructuredMessage(
                     type="status",

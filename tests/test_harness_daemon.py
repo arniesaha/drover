@@ -4226,12 +4226,18 @@ def test_harnessd_recovers_restart_lost_structured_session(tmp_path):
         server.server_close()
 
 
-def test_harnessd_recovery_restores_the_exact_bound_work_mcp_environment(tmp_path):
+@pytest.mark.parametrize(
+    ("harness", "fork_native_session"),
+    [("codex", True), ("claude-code", False)],
+)
+def test_harnessd_recovery_restores_the_exact_bound_work_mcp_environment(
+    monkeypatch, tmp_path, harness, fork_native_session
+):
     """A daemon restart may not resume a coordinator worker without its tools."""
 
     class RecoverableStructured(_FakeStructuredManager):
         def __init__(self):
-            super().__init__(harness="codex")
+            super().__init__(harness=harness)
             self.live = set()
 
         def is_alive(self, session_id):
@@ -4248,12 +4254,18 @@ def test_harnessd_recovery_restores_the_exact_bound_work_mcp_environment(tmp_pat
         def record_recovered(self, _session_id, _native_session_id):
             pass
 
+    if harness == "claude-code":
+        monkeypatch.setattr(
+            harness_daemon.BUILTIN_ADAPTERS.resolve(harness),
+            "default_command",
+            lambda: list(FAKE_STRUCTURED_CLI),
+        )
     server, state, base_url = _start_test_server(tmp_path)
     state.structured = RecoverableStructured()
     state.host_token = "test-paired-host-bearer"
     state.central_url = base_url
     run_key = "d" * 32
-    session_id = _seed_restart_lost_structured_session(state, tmp_path)
+    session_id = _seed_restart_lost_structured_session(state, tmp_path, harness=harness)
     state.registry.update_session_status(
         session_id,
         "errored",
@@ -4276,7 +4288,7 @@ def test_harnessd_recovery_restores_the_exact_bound_work_mcp_environment(tmp_pat
         "goal_id": "native-canary-924-848",
         "item_number": 41,
         "dispatch_host_id": state.host_id,
-        "dispatch_harness": "codex",
+        "dispatch_harness": harness,
         "binding_signature": "opaque-hub-signature",
     }
     try:
@@ -4332,7 +4344,9 @@ def test_harnessd_recovery_restores_the_exact_bound_work_mcp_environment(tmp_pat
             "DROVER_WORK_GOAL_ID": "native-canary-924-848",
             "DROVER_WORK_ITEM_NUMBER": "41",
         }
-        assert state.structured.starts[0][1]["fork_native_session"] is True
+        assert (
+            state.structured.starts[0][1]["fork_native_session"] is fork_native_session
+        )
     finally:
         state.pty.close_all()
         server.shutdown()
@@ -4400,6 +4414,7 @@ def test_harnessd_recovery_requires_and_scopes_native_owner_bearer(tmp_path):
             == "test-recovered-owner-bearer"
         )
         assert driver.env["DROVER_MCP_TOKEN"] == "test-recovered-owner-bearer"
+        assert driver._fork_native_session is False
     finally:
         _close_structured_sessions(state)
         state.pty.close_all()

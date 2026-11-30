@@ -463,6 +463,42 @@ def test_recovered_bound_work_forks_the_native_thread_with_its_stdio_bridge():
     assert "launch-only-bearer" not in " ".join(argv)
 
 
+def test_recovered_bound_work_forks_once_then_resumes_the_acknowledged_child():
+    driver = CodexDriver(
+        ["codex"],
+        None,
+        lambda _message: None,
+        native_session_id="prior-thread",
+        fork_native_session=True,
+    )
+
+    assert driver._argv_for("recover")[1:4] == ["exec", "fork", "prior-thread"]
+    driver.parse_line('{"type":"thread.started","thread_id":"child-thread"}')
+
+    assert driver._argv_for("continue")[1:4] == [
+        "exec",
+        "resume",
+        "child-thread",
+    ]
+
+
+@pytest.mark.parametrize("thread_id", ["prior-thread", None])
+def test_recovered_bound_work_retries_fork_until_a_distinct_child_starts(thread_id):
+    driver = CodexDriver(
+        ["codex"],
+        None,
+        lambda _message: None,
+        native_session_id="prior-thread",
+        fork_native_session=True,
+    )
+
+    # A malformed or parent-identical acknowledgement cannot prove that the
+    # new Codex child was created, so it must not downgrade recovery to resume.
+    driver.parse_line(json.dumps({"type": "thread.started", "thread_id": thread_id}))
+
+    assert driver._argv_for("retry")[1:4] == ["exec", "fork", "prior-thread"]
+
+
 @pytest.mark.parametrize(
     "url",
     [
