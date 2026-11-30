@@ -1,6 +1,6 @@
 # #1068 GitHub event-path acceptance brief
 
-This is one fresh, inert acceptance attempt for [#1068](https://github.com/arniesaha/drover/issues/1068), under parent #1024. It must not retry, recover, reset, rebind, or reinterpret #1065, #1043, #1051, P1, or any historical run, link, wake, receipt, or outcome.
+This is one fresh, inert acceptance attempt for [#1068](https://github.com/arniesaha/drover/issues/1068), under parent #1024. Its only intended scope is `github-event-1068-native-acceptance`, with native owner `drover:owner/github-event-1068-native-acceptance` and the same-named integration serialization key. It must not retry, recover, reset, rebind, or reinterpret #1065, #1043, #1051, P1, or any historical run, link, wake, receipt, or outcome.
 
 ## Immutable evidence contract
 
