@@ -2180,6 +2180,12 @@ class FactoryObserverContinuity:
                 ORDER BY acknowledged_at DESC, event_id DESC LIMIT ?""",
                 [run_id, OWNER_TELEMETRY_SOURCE, limit],
             ).fetchall()
+            has_claim_epoch = con.execute(
+                """SELECT count(*) FROM information_schema.columns
+                WHERE table_name = 'continuity_owner_turn_claims'
+                AND column_name = 'owner_epoch'"""
+            ).fetchone()[0]
+            claim_epoch = "owner_epoch" if has_claim_epoch else "NULL"
             for (
                 eid,
                 attempts,
@@ -2230,9 +2236,9 @@ class FactoryObserverContinuity:
                         }
                 claim = _row(
                     con,
-                    """SELECT wake_id, client_turn_id, state, owner_epoch,
-                    created_at, updated_at
-                    FROM continuity_owner_turn_claims WHERE wake_id = ?""",
+                    f"""SELECT wake_id, client_turn_id, state, {claim_epoch} AS owner_epoch,
+                    created_at, updated_at FROM continuity_owner_turn_claims
+                    WHERE wake_id = ?""",
                     [eid],
                 )
                 if claim is not None:

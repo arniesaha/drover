@@ -1,5 +1,228 @@
 {
   "$defs": {
+    "AcknowledgedAction": {
+      "additionalProperties": false,
+      "description": "Minimal immutable action identity retained after its ACK.",
+      "properties": {
+        "action_id": {
+          "maxLength": 191,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Action Id",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "observe_worker_start",
+            "request_input",
+            "review_worker_result",
+            "resolve_worker_block",
+            "request_approved_gate",
+            "correct_ci",
+            "review_ci",
+            "review_late_report",
+            "request_explicit_approval",
+            "acknowledge_github_acceptance"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "action_id"
+      ],
+      "title": "AcknowledgedAction",
+      "type": "object"
+    },
+    "AcknowledgedActionIntent": {
+      "additionalProperties": false,
+      "properties": {
+        "action_fingerprint": {
+          "maxLength": 191,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Action Fingerprint",
+          "type": "string"
+        },
+        "artifact": {
+          "anyOf": [
+            {
+              "maxLength": 4000,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Artifact"
+        },
+        "effect_recorded": {
+          "title": "Effect Recorded",
+          "type": "boolean"
+        },
+        "owner_epoch": {
+          "minimum": 0,
+          "title": "Owner Epoch",
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "intent",
+            "complete"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "wake_id": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Wake Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "wake_id",
+        "action_fingerprint",
+        "state",
+        "artifact",
+        "owner_epoch",
+        "effect_recorded"
+      ],
+      "title": "AcknowledgedActionIntent",
+      "type": "object"
+    },
+    "AcknowledgedInboxEntry": {
+      "additionalProperties": false,
+      "description": "Read-only exact wake/receipt correlation after acknowledgement.",
+      "properties": {
+        "acknowledged_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Acknowledged At"
+        },
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AcknowledgedAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "action_intent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AcknowledgedActionIntent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attempts": {
+          "minimum": 0,
+          "title": "Attempts",
+          "type": "integer"
+        },
+        "event_id": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "owner_claim": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AcknowledgedOwnerClaim"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "report": {
+          "$ref": "#/$defs/InboxReport"
+        }
+      },
+      "required": [
+        "event_id",
+        "attempts",
+        "acknowledged_at",
+        "report",
+        "action",
+        "action_intent",
+        "owner_claim"
+      ],
+      "title": "AcknowledgedInboxEntry",
+      "type": "object"
+    },
+    "AcknowledgedOwnerClaim": {
+      "additionalProperties": false,
+      "properties": {
+        "client_turn_id": {
+          "maxLength": 191,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Client Turn Id",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "owner_epoch": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Owner Epoch"
+        },
+        "state": {
+          "enum": [
+            "claimed",
+            "sent",
+            "completed"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "wake_id": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Wake Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "wake_id",
+        "client_turn_id",
+        "state",
+        "owner_epoch",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "AcknowledgedOwnerClaim",
+      "type": "object"
+    },
     "ActionIntentReceipt": {
       "additionalProperties": false,
       "properties": {
@@ -118,6 +341,14 @@
     "ContinuityProjection": {
       "additionalProperties": false,
       "properties": {
+        "acknowledged_events": {
+          "items": {
+            "$ref": "#/$defs/AcknowledgedInboxEntry"
+          },
+          "maxItems": 50,
+          "title": "Acknowledged Events",
+          "type": "array"
+        },
         "authority": {
           "const": "taskflow",
           "title": "Authority",
@@ -350,9 +581,37 @@
         "inbox_counts",
         "completion_receipts",
         "events",
+        "acknowledged_events",
         "has_more"
       ],
       "title": "ContinuityProjection",
+      "type": "object"
+    },
+    "DeliveryDiagnostic": {
+      "additionalProperties": false,
+      "description": "One bounded, non-sensitive post-consume failure category.",
+      "properties": {
+        "first_failure": {
+          "enum": [
+            "owner_session_unavailable",
+            "owner_claim_unavailable",
+            "owner_turn_submit_failed",
+            "github_receipt_not_settled"
+          ],
+          "title": "First Failure",
+          "type": "string"
+        },
+        "recorded_at": {
+          "format": "date-time",
+          "title": "Recorded At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "first_failure",
+        "recorded_at"
+      ],
+      "title": "DeliveryDiagnostic",
       "type": "object"
     },
     "DeliveryEscalation": {
@@ -427,6 +686,17 @@
           "minimum": 0,
           "title": "Attempts",
           "type": "integer"
+        },
+        "delivery_diagnostic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeliveryDiagnostic"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "event_id": {
           "pattern": "^[a-f0-9]{64}$",
@@ -692,6 +962,7 @@
             "owner_lease_required",
             "acknowledgement_required",
             "acknowledged",
+            "delivery_exhausted",
             "failed"
           ],
           "title": "State",

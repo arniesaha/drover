@@ -195,6 +195,7 @@ class OwnerHandoff(WireModel):
         "owner_lease_required",
         "acknowledgement_required",
         "acknowledged",
+        "delivery_exhausted",
         "failed",
     ]
 
@@ -222,6 +223,18 @@ class InboxReport(WireModel):
     summary: Annotated[str, Field(min_length=1, max_length=2000)]
 
 
+class DeliveryDiagnostic(WireModel):
+    """One bounded, non-sensitive post-consume failure category."""
+
+    first_failure: Literal[
+        "owner_session_unavailable",
+        "owner_claim_unavailable",
+        "owner_turn_submit_failed",
+        "github_receipt_not_settled",
+    ]
+    recorded_at: datetime
+
+
 class InboxEntry(WireModel):
     event_id: EventId
     state: Literal["pending", "delivered", "exhausted"]
@@ -231,6 +244,78 @@ class InboxEntry(WireModel):
     next_delivery_at: datetime | None
     report: InboxReport
     superseded_by_terminal: EventId | None = None
+    delivery_diagnostic: DeliveryDiagnostic | None = None
+
+
+class AcknowledgedAction(WireModel):
+    """Minimal immutable action identity retained after its ACK."""
+
+    type: Literal[
+        "observe_worker_start",
+        "request_input",
+        "review_worker_result",
+        "resolve_worker_block",
+        "request_approved_gate",
+        "correct_ci",
+        "review_ci",
+        "review_late_report",
+        "request_explicit_approval",
+        "acknowledge_github_acceptance",
+    ]
+    action_id: Id
+
+
+class AcknowledgedActionIntent(ActionIntentReceipt):
+    owner_epoch: Annotated[int, Field(ge=0)]
+    effect_recorded: bool
+
+    @model_validator(mode="after")
+    def check_effect_state(self):
+        if self.effect_recorded != (self.state == "complete"):
+            raise ValueError("effect marker must match action-intent state")
+        return self
+
+
+class AcknowledgedOwnerClaim(WireModel):
+    wake_id: EventId
+    client_turn_id: Id
+    state: Literal["claimed", "sent", "completed"]
+    # A pre-migration claim has no epoch column. Its absence must remain
+    # explicit instead of being treated as a current owner fence.
+    owner_epoch: Annotated[int, Field(ge=0)] | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class AcknowledgedInboxEntry(WireModel):
+    """Read-only exact wake/receipt correlation after acknowledgement."""
+
+    event_id: EventId
+    attempts: Annotated[int, Field(ge=0)]
+    acknowledged_at: datetime | None
+    report: InboxReport
+    action: AcknowledgedAction | None
+    action_intent: AcknowledgedActionIntent | None
+    owner_claim: AcknowledgedOwnerClaim | None
+
+    @model_validator(mode="after")
+    def check_correlation(self):
+        if (
+            self.action is not None
+            and self.action.action_id != "observer-action-" + self.event_id
+        ):
+            raise ValueError("acknowledged action must match its durable event")
+        if self.action_intent is not None:
+            if self.action is None:
+                raise ValueError("action intent requires an acknowledged action")
+            if (
+                self.action_intent.wake_id != self.event_id
+                or self.action_intent.action_fingerprint != self.action.action_id
+            ):
+                raise ValueError("action intent must match its acknowledged wake")
+        if self.owner_claim is not None and self.owner_claim.wake_id != self.event_id:
+            raise ValueError("owner claim must match its acknowledged wake")
+        return self
 
 
 class IntegrationSerialization(WireModel):
@@ -295,6 +380,7 @@ class ContinuityProjection(WireModel):
     ]
     completion_receipts: CompletionReceipts
     events: Annotated[list[InboxEntry], Field(max_length=50)]
+    acknowledged_events: Annotated[list[AcknowledgedInboxEntry], Field(max_length=50)]
     has_more: bool
 
     @model_validator(mode="after")
