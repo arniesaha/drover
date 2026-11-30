@@ -369,7 +369,7 @@ def test_work_coordinator_remote_central_url_does_not_inject_mcp_route(
 
     assert status == 201
     environment = state.structured.starts[0][1]["environment"]
-    assert "DROVER_WORK_CONTROL_URL" not in environment
+    assert environment == {"DROVER_MCP_TOKEN": "test-paired-host-bearer"}
     started = state.registry.list_events(created["session_id"])[0]
     assert started.payload["bound_work_mcp"] == "unavailable"
 
@@ -4301,6 +4301,19 @@ def test_harnessd_recovery_restores_the_exact_bound_work_mcp_environment(tmp_pat
             )
         assert mismatched.value.code == 409
         assert not state.structured.starts
+
+        state.central_url = None
+        with pytest.raises(urllib.error.HTTPError) as route_missing:
+            _json_request(
+                f"{base_url}/sessions/{session_id}/recover",
+                payload={
+                    "native_session_id": "provider-session-1",
+                    "work_coordinator_continuity": binding,
+                },
+            )
+        assert route_missing.value.code == 409
+        assert not state.structured.starts
+        state.central_url = base_url
 
         status, payload = _json_request(
             f"{base_url}/sessions/{session_id}/recover",

@@ -1550,29 +1550,38 @@ def _bound_work_control_url(central_url: str | None) -> str | None:
 
 
 def _bound_work_child_environment(
-    state: "HarnessDaemonState", work_continuity: Any
+    state: "HarnessDaemonState",
+    work_continuity: Any,
+    *,
+    require_control_route: bool = False,
 ) -> dict[str, str] | None:
     """Build the launch-only MCP environment for one signed worker binding.
 
     The caller has already authenticated the hub request and parsed the
-    binding. Returning ``None`` is fail-closed: a coordinator worker must not
-    be restarted without the same bound control surface it had at launch.
+    binding. A paired bearer is sufficient for initial launch metadata, but a
+    restart requires the exact loopback control route as well.
     """
+    if not state.host_token:
+        return None
+    environment = {
+        "DROVER_MCP_TOKEN": state.host_token,
+    }
     control_url = _bound_work_control_url(state.central_url)
     if (
-        not state.host_token
-        or control_url is None
+        control_url is None
         or work_continuity.goal_id is None
         or work_continuity.item_number is None
     ):
-        return None
-    return {
-        "DROVER_MCP_TOKEN": state.host_token,
-        "DROVER_WORK_CONTROL_URL": control_url,
-        "DROVER_WORK_RUN_KEY": work_continuity.run_id.removeprefix("work-"),
-        "DROVER_WORK_GOAL_ID": work_continuity.goal_id,
-        "DROVER_WORK_ITEM_NUMBER": str(work_continuity.item_number),
-    }
+        return None if require_control_route else environment
+    environment.update(
+        {
+            "DROVER_WORK_CONTROL_URL": control_url,
+            "DROVER_WORK_RUN_KEY": work_continuity.run_id.removeprefix("work-"),
+            "DROVER_WORK_GOAL_ID": work_continuity.goal_id,
+            "DROVER_WORK_ITEM_NUMBER": str(work_continuity.item_number),
+        }
+    )
+    return environment
 
 
 @dataclass
@@ -3279,7 +3288,11 @@ class HarnessRequestHandler(BaseHTTPRequestHandler):
             )
             if work_environment is not None:
                 child_environment.update(work_environment)
-                bound_work_mcp_state = "configured"
+                bound_work_mcp_state = (
+                    "configured"
+                    if "DROVER_WORK_CONTROL_URL" in work_environment
+                    else "unavailable"
+                )
             else:
                 bound_work_mcp_state = "unavailable"
         if bound_work_mcp_state is not None:
@@ -3611,7 +3624,7 @@ class HarnessRequestHandler(BaseHTTPRequestHandler):
                     )
                     return
                 work_environment = _bound_work_child_environment(
-                    self.server.state, work_continuity
+                    self.server.state, work_continuity, require_control_route=True
                 )
                 if work_environment is None:
                     self._write_json(
