@@ -5119,7 +5119,9 @@ def test_proxy_forwards_session_turn_to_harnessd(tmp_path):
     assert "/sessions/harness-running/interrupt" in forwarded
 
 
-def _recovery_collector(tmp_path, *, native_session_id="provider-thread-1"):
+def _recovery_collector(
+    tmp_path, *, native_session_id="provider-thread-1", work_coordinator=False
+):
     duckdb_path = tmp_path / "drover.duckdb"
     bootstrap(parquet_dir=tmp_path / "parquet", duckdb_path=duckdb_path)
     registry = HarnessRegistry(duckdb_path)
@@ -5129,7 +5131,7 @@ def _recovery_collector(tmp_path, *, native_session_id="provider-thread-1"):
         kind="macos",
         local_url="http://127.0.0.1:1",
     )
-    registry.create_session(
+    session = registry.create_session(
         session_id="harness-recover",
         host_id="mac-mini",
         harness="codex",
@@ -5138,6 +5140,11 @@ def _recovery_collector(tmp_path, *, native_session_id="provider-thread-1"):
         status="running",
         cwd="/tmp/recovery-worktree",
         native_session_id=native_session_id,
+        handoff_mode="work_coordinator" if work_coordinator else None,
+        client_session_id="d" * 32 if work_coordinator else None,
+        source_session_id=(
+            ("work/work-" + "d" * 32 + "@0") if work_coordinator else None
+        ),
     )
     return MetricsCollector(
         duckdb_path=duckdb_path,
@@ -5183,6 +5190,78 @@ def test_turn_recovery_retries_original_payload_once(monkeypatch, tmp_path):
         ),
         ("POST", "/sessions/harness-recover/turns", turn),
     ]
+
+
+def test_turn_recovery_rehydrates_only_the_verified_work_binding(monkeypatch, tmp_path):
+    collector = _recovery_collector(tmp_path, work_coordinator=True)
+    binding = {
+        "run_id": "work-" + "d" * 32,
+        "owner_id": "drover:owner/goal-native",
+        "authority_scope": "implementation",
+        "objective": "bound work",
+        "goal_id": "goal",
+        "item_number": 1,
+        "binding_signature": "opaque-hub-signature",
+    }
+    collector.work_control = SimpleNamespace(
+        harness=SimpleNamespace(
+            recovery_payload_for_session=lambda session_id: (
+                {"work_coordinator_continuity": binding}
+                if session_id == "harness-recover"
+                else None
+            )
+        )
+    )
+    responses = iter(
+        [
+            (404, '{"error":"unknown structured session: harness-recover"}\n'),
+            (200, '{"status":"running","recovered":true}\n'),
+            (202, '{"turn_id":"turn-recovered"}\n'),
+        ]
+    )
+    calls = []
+
+    def request(_host, path, *, method, payload, **_kwargs):
+        calls.append((method, path, dict(payload)))
+        return next(responses)
+
+    monkeypatch.setattr(collector, "_harness_request", request)
+    assert (
+        collector.proxy_harness_session_action(
+            "harness-recover", "turns", {"text": "continue safely"}
+        )[0]
+        == 202
+    )
+    assert calls[1] == (
+        "POST",
+        "/sessions/harness-recover/recover",
+        {
+            "native_session_id": "provider-thread-1",
+            "work_coordinator_continuity": binding,
+        },
+    )
+
+
+def test_turn_recovery_refuses_work_session_without_verified_binding(
+    monkeypatch, tmp_path
+):
+    collector = _recovery_collector(tmp_path, work_coordinator=True)
+    collector.work_control = SimpleNamespace(
+        harness=SimpleNamespace(recovery_payload_for_session=lambda _session_id: None)
+    )
+    calls = []
+
+    def request(_host, path, *, method, payload, **_kwargs):
+        calls.append((method, path, dict(payload)))
+        return 404, '{"error":"unknown structured session: harness-recover"}\n'
+
+    monkeypatch.setattr(collector, "_harness_request", request)
+    status, body = collector.proxy_harness_session_action(
+        "harness-recover", "turns", {"text": "continue safely"}
+    )
+    assert status == 409
+    assert "cannot be resumed" in body
+    assert [call[1] for call in calls] == ["/sessions/harness-recover/turns"]
 
 
 def test_turn_recovery_uses_launch_only_owner_context(monkeypatch, tmp_path):

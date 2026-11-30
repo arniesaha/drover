@@ -1549,6 +1549,32 @@ def _bound_work_control_url(central_url: str | None) -> str | None:
     return f"http://127.0.0.1:{port}"
 
 
+def _bound_work_child_environment(
+    state: "HarnessDaemonState", work_continuity: Any
+) -> dict[str, str] | None:
+    """Build the launch-only MCP environment for one signed worker binding.
+
+    The caller has already authenticated the hub request and parsed the
+    binding. Returning ``None`` is fail-closed: a coordinator worker must not
+    be restarted without the same bound control surface it had at launch.
+    """
+    control_url = _bound_work_control_url(state.central_url)
+    if (
+        not state.host_token
+        or control_url is None
+        or work_continuity.goal_id is None
+        or work_continuity.item_number is None
+    ):
+        return None
+    return {
+        "DROVER_MCP_TOKEN": state.host_token,
+        "DROVER_WORK_CONTROL_URL": control_url,
+        "DROVER_WORK_RUN_KEY": work_continuity.run_id.removeprefix("work-"),
+        "DROVER_WORK_GOAL_ID": work_continuity.goal_id,
+        "DROVER_WORK_ITEM_NUMBER": str(work_continuity.item_number),
+    }
+
+
 @dataclass
 class _InFlightProviderProbe:
     """One provider read that may outlive the scheduler's wait budget."""
@@ -3242,33 +3268,20 @@ class HarnessRequestHandler(BaseHTTPRequestHandler):
             # It is never persisted and cannot authorize work-item routes.
             child_environment["DROVER_CONTINUITY_OWNER_BEARER"] = owner_bearer
             child_environment["DROVER_MCP_TOKEN"] = owner_bearer
-        elif work_continuity is not None and self.server.state.host_token:
+        elif work_continuity is not None:
             # A coordinator worker may use the already-paired host identity
             # through a bound stdio MCP bridge. This
             # is launch-only: the bearer is not persisted in the registry,
             # continuity ledger, prompt, or hub request payload. Ordinary
             # sessions never receive it here.
-            child_environment["DROVER_MCP_TOKEN"] = self.server.state.host_token
-            # This is a signed hub binding. The child receives only its own
-            # run/item identity and speaks to the existing central control API
-            # through a stdio MCP bridge; no additional MCP listener exists.
-            control_url = _bound_work_control_url(self.server.state.central_url)
-            if (
-                control_url is not None
-                and work_continuity.goal_id is not None
-                and work_continuity.item_number is not None
-            ):
-                child_environment.update(
-                    DROVER_WORK_CONTROL_URL=control_url,
-                    DROVER_WORK_RUN_KEY=work_continuity.run_id.removeprefix("work-"),
-                    DROVER_WORK_GOAL_ID=work_continuity.goal_id,
-                    DROVER_WORK_ITEM_NUMBER=str(work_continuity.item_number),
-                )
+            work_environment = _bound_work_child_environment(
+                self.server.state, work_continuity
+            )
+            if work_environment is not None:
+                child_environment.update(work_environment)
                 bound_work_mcp_state = "configured"
             else:
                 bound_work_mcp_state = "unavailable"
-        elif work_continuity is not None:
-            bound_work_mcp_state = "unavailable"
         if bound_work_mcp_state is not None:
             # The launch record is deliberately secretless: it distinguishes
             # an absent per-worker MCP registration from a later Codex/MCP
@@ -3501,10 +3514,15 @@ class HarnessRequestHandler(BaseHTTPRequestHandler):
             self._write_json({"error": "harness is draining"}, status=503)
             return
         body = self._read_json()
-        native_session_id = _optional_text(
-            body.get("native_session_id") if body is not None else None
-        )
-        owner_bearer = body.get("continuity_owner_bearer") if body is not None else None
+        if body is None:
+            body = {}
+        try:
+            work_continuity, _ = parse_unverified_work_coordinator_continuity(body)
+        except FactoryObserverRequestError as exc:
+            self._write_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            return
+        native_session_id = _optional_text(body.get("native_session_id"))
+        owner_bearer = body.get("continuity_owner_bearer")
         if owner_bearer is not None and (
             not isinstance(owner_bearer, str) or not owner_bearer
         ):
@@ -3545,6 +3563,9 @@ class HarnessRequestHandler(BaseHTTPRequestHandler):
                 session is not None
                 and session.handoff_mode == "drover_native_continuity_owner"
             )
+            is_work_coordinator = (
+                session is not None and session.handoff_mode == "work_coordinator"
+            )
             if owner_bearer is not None and not is_native_owner:
                 self._write_json(
                     {
@@ -3563,6 +3584,42 @@ class HarnessRequestHandler(BaseHTTPRequestHandler):
                     status=HTTPStatus.CONFLICT,
                 )
                 return
+            if work_continuity is not None and not is_work_coordinator:
+                self._write_json(
+                    {"error": "work continuity binding is not valid for this session"},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
+            if is_work_coordinator:
+                if (
+                    work_continuity is None
+                    or not session.client_session_id
+                    or work_continuity.run_id != "work-" + session.client_session_id
+                    or work_continuity.source_session_id != session.source_session_id
+                    or (
+                        work_continuity.dispatch_host_id is not None
+                        and work_continuity.dispatch_host_id
+                        != self.server.state.host_id
+                    )
+                    or (
+                        work_continuity.dispatch_harness is not None
+                        and work_continuity.dispatch_harness != session.harness
+                    )
+                ):
+                    self._write_json(
+                        {"error": _RECOVERY_UNAVAILABLE}, status=HTTPStatus.CONFLICT
+                    )
+                    return
+                work_environment = _bound_work_child_environment(
+                    self.server.state, work_continuity
+                )
+                if work_environment is None:
+                    self._write_json(
+                        {"error": _RECOVERY_UNAVAILABLE}, status=HTTPStatus.CONFLICT
+                    )
+                    return
+            else:
+                work_environment = None
             if (
                 session is None
                 or session.mode != "structured"
@@ -3606,6 +3663,8 @@ class HarnessRequestHandler(BaseHTTPRequestHandler):
                 # registry, event ledger, or resumed turn payload.
                 child_environment["DROVER_CONTINUITY_OWNER_BEARER"] = owner_bearer
                 child_environment["DROVER_MCP_TOKEN"] = owner_bearer
+            elif work_environment is not None:
+                child_environment.update(work_environment)
             try:
                 self.server.state.structured.start(
                     session_id,

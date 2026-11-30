@@ -2391,6 +2391,24 @@ class MetricsCollector:
                 # The recovery contract intentionally admits no arbitrary
                 # caller keys. The bearer exists only on this request.
                 recovery_payload["continuity_owner_bearer"] = owner_bearer
+            elif session.handoff_mode == "work_coordinator":
+                service = getattr(self, "work_control", None)
+                bridge = getattr(service, "harness", None)
+                factory = getattr(bridge, "recovery_payload_for_session", None)
+                try:
+                    extra = factory(session_id) if callable(factory) else None
+                except Exception:  # noqa: BLE001 - recovery stays fail-closed
+                    extra = None
+                binding = (
+                    extra.get("work_coordinator_continuity")
+                    if isinstance(extra, Mapping)
+                    else None
+                )
+                if not isinstance(binding, Mapping):
+                    return _json_response(409, {"error": _RECOVERY_UNAVAILABLE})
+                # This verified launch envelope reaches only the authenticated
+                # paired daemon recovery call; it is never logged or persisted.
+                recovery_payload["work_coordinator_continuity"] = binding
             recovery_status, _recovery_body = self._harness_request(
                 host,
                 f"/sessions/{session_id}/recover",
