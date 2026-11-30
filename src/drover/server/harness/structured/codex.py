@@ -50,6 +50,13 @@ from drover.server.harness.structured.driver import EmitFn, StructuredMessage
 from drover.server.harness.structured.git_changes import capture_head, changed_paths
 
 _STDERR_TAIL_LINES = 20
+_BOUND_WORK_MCP_ENV_KEYS = (
+    "DROVER_WORK_CONTROL_URL",
+    "DROVER_WORK_RUN_KEY",
+    "DROVER_WORK_GOAL_ID",
+    "DROVER_WORK_ITEM_NUMBER",
+    "DROVER_MCP_TOKEN",
+)
 
 
 def default_command(binary: str | None = None) -> list[str]:
@@ -149,14 +156,9 @@ def _bound_work_mcp_overrides(env: dict[str, str]) -> list[str]:
     The bridge talks to the existing authenticated hub control route.  It does
     not create an HTTP MCP listener or edit the shared CODEX_HOME.
     """
-    required = (
-        "DROVER_WORK_CONTROL_URL",
-        "DROVER_WORK_RUN_KEY",
-        "DROVER_WORK_GOAL_ID",
-        "DROVER_WORK_ITEM_NUMBER",
-        "DROVER_MCP_TOKEN",
-    )
-    if not all(isinstance(env.get(key), str) and env[key] for key in required):
+    if not all(
+        isinstance(env.get(key), str) and env[key] for key in _BOUND_WORK_MCP_ENV_KEYS
+    ):
         return []
     try:
         parsed = urlparse(env["DROVER_WORK_CONTROL_URL"])
@@ -195,6 +197,38 @@ def _bound_work_mcp_overrides(env: dict[str, str]) -> list[str]:
             ]
         ),
     ]
+
+
+def _bound_work_mcp_receipt(
+    command: list[str], env: dict[str, str], overrides: list[str]
+) -> dict[str, object] | None:
+    """Describe a configured child bridge without exposing its route or bearer.
+
+    Codex reports a native thread only after its child process begins.  That
+    event is the narrowest durable point where Drover can correlate the
+    launch-bound MCP configuration with a particular child without retaining
+    raw argv, environment values, or stderr.
+    """
+    if not overrides or not command:
+        return None
+    executable = command[0]
+    resolved = shutil.which(executable, path=env.get("PATH"))
+    if resolved is None and os.path.isabs(executable):
+        resolved = executable
+    try:
+        identity = str(Path(resolved or executable).resolve())
+    except OSError:
+        identity = Path(resolved or executable).name
+    return {
+        "state": "launch_configured",
+        "server": "drover",
+        "override_count": len(overrides),
+        "bound_key_names": list(_BOUND_WORK_MCP_ENV_KEYS),
+        # Codex's NDJSON protocol has no MCP-startup handshake.  A later
+        # mcp_tool_call may provide one of the allowlisted categories below.
+        "startup_status": "unreported",
+        "executable": identity,
+    }
 
 
 class CodexDriver:
@@ -240,6 +274,9 @@ class CodexDriver:
         self._git_base: str | None = None
         self._git_turn_id: str | None = None
         self._bound_work_mcp_overrides = _bound_work_mcp_overrides(self.env)
+        self._bound_work_mcp_receipt = _bound_work_mcp_receipt(
+            self.command, self.env, self._bound_work_mcp_overrides
+        )
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -488,12 +525,15 @@ class CodexDriver:
         kind = obj.get("type")
         if kind == "thread.started":
             self._thread_id = obj.get("thread_id")
+            payload: dict[str, Any] = {"native_session_id": obj.get("thread_id"), **obj}
+            if self._bound_work_mcp_receipt is not None:
+                payload["bound_work_mcp"] = self._bound_work_mcp_receipt
             return [
                 StructuredMessage(
                     type="status",
                     role="system",
                     text="thread started",
-                    payload={"native_session_id": obj.get("thread_id"), **obj},
+                    payload=payload,
                 )
             ]
         if kind == "turn.started":
@@ -580,9 +620,46 @@ class CodexDriver:
             return "authentication_required"
         return None
 
+    @staticmethod
+    def _mcp_error_category(error: object) -> str:
+        """Return an allowlisted category without retaining child error text."""
+        if not isinstance(error, str) or not error:
+            return "none"
+        normalized = error.lower()
+        if "unknown mcp server" in normalized:
+            return "server_absent"
+        if "authentication" in normalized or "unauthorized" in normalized:
+            return "authentication_failed"
+        if "timed out" in normalized or "timeout" in normalized:
+            return "startup_timeout"
+        if "mcp" in normalized and (
+            "start" in normalized or "initial" in normalized or "connect" in normalized
+        ):
+            return "startup_failed"
+        return "unclassified"
+
     def _on_item_completed(self, obj: dict[str, Any]) -> list[StructuredMessage]:
         item = obj.get("item") or {}
         item_type = item.get("type")
+        if item_type == "mcp_tool_call":
+            server = item.get("server")
+            status = item.get("status")
+            return [
+                StructuredMessage(
+                    type="status",
+                    role="system",
+                    text="mcp tool call",
+                    payload={
+                        "mcp_server": "drover" if server == "drover" else "other",
+                        "mcp_status": (
+                            status if status in {"completed", "failed"} else "unknown"
+                        ),
+                        "mcp_error_category": self._mcp_error_category(
+                            item.get("error")
+                        ),
+                    },
+                )
+            ]
         if item_type == "agent_message":
             return [
                 StructuredMessage(

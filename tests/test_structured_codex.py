@@ -85,6 +85,12 @@ import json
 print(json.dumps({"type": "turn.completed", "usage": {}}), flush=True)
 """
 
+BOUND_RECEIPT_CODEX = """
+import json
+print(json.dumps({"type": "thread.started", "thread_id": "thread-bound"}), flush=True)
+print(json.dumps({"type": "turn.completed", "usage": {}}), flush=True)
+"""
+
 
 def _driver(sink: list) -> CodexDriver:
     return CodexDriver(["true"], None, sink.append)
@@ -519,6 +525,85 @@ def test_parse_thread_started_sets_native_session_id():
     assert (
         message.payload["native_session_id"] == "019f38e0-c232-7233-85d0-980957a5f7f1"
     )
+
+
+def test_bound_work_thread_start_records_only_redacted_child_mcp_receipt():
+    secret = "launch-only-bearer-must-not-be-recorded"
+    messages: list = []
+    driver = CodexDriver(
+        [sys.executable, "-c", BOUND_RECEIPT_CODEX],
+        None,
+        messages.append,
+        env={
+            "DROVER_WORK_CONTROL_URL": "http://127.0.0.1:28180",
+            "DROVER_WORK_RUN_KEY": "a" * 32,
+            "DROVER_WORK_GOAL_ID": "github-event-1068-native-acceptance",
+            "DROVER_WORK_ITEM_NUMBER": "1068",
+            "DROVER_MCP_TOKEN": secret,
+        },
+    )
+
+    driver.send_turn("inspect child receipt", "turn-bound")
+    _wait_for(
+        messages,
+        lambda emitted: any(
+            message.type == "status"
+            and message.payload.get("native_session_id") == "thread-bound"
+            for message in emitted
+        ),
+    )
+    message = next(
+        message
+        for message in messages
+        if message.type == "status"
+        and message.payload.get("native_session_id") == "thread-bound"
+    )
+
+    receipt = message.payload["bound_work_mcp"]
+    assert receipt == {
+        "state": "launch_configured",
+        "server": "drover",
+        "override_count": 3,
+        "bound_key_names": [
+            "DROVER_WORK_CONTROL_URL",
+            "DROVER_WORK_RUN_KEY",
+            "DROVER_WORK_GOAL_ID",
+            "DROVER_WORK_ITEM_NUMBER",
+            "DROVER_MCP_TOKEN",
+        ],
+        "startup_status": "unreported",
+        "executable": str(Path(sys.executable).resolve()),
+    }
+    assert secret not in json.dumps(message.payload)
+    driver.close()
+
+
+def test_mcp_tool_result_keeps_only_allowlisted_status_category():
+    secret = "do-not-persist-this-mcp-error"
+    message = _driver([]).parse_line(
+        json.dumps(
+            {
+                "type": "item.completed",
+                "item": {
+                    "id": "mcp-item",
+                    "type": "mcp_tool_call",
+                    "server": "drover",
+                    "tool": "list_mcp_resources",
+                    "arguments": {"token": secret},
+                    "status": "failed",
+                    "error": f"unknown MCP server drover: {secret}",
+                    "result": {"private": secret},
+                },
+            }
+        )
+    )[0]
+
+    assert message.payload == {
+        "mcp_server": "drover",
+        "mcp_status": "failed",
+        "mcp_error_category": "server_absent",
+    }
+    assert secret not in json.dumps(message.payload)
 
 
 def test_parse_turn_started_is_status():
