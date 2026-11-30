@@ -9,11 +9,15 @@ import pytest
 import requests
 from test_work_queue_execution import ACTOR, launch, service, update
 
+from drover.schema import bootstrap
+from drover.server.harness.registry import HarnessRegistry
+from drover.server.harness.work_coordinator import sign_work_coordinator_continuity
 from drover.server.mcp.server import build_mcp_server
 from drover.server.web.app import start_metrics_server
 from drover.server.web.auth import AuthSettings
 from drover.server.web.credentials import CredentialStore
 from drover.server.work_queue.client import control_call
+from drover.server.work_queue.runtime import HarnessBridge
 
 
 @pytest.fixture
@@ -41,6 +45,68 @@ def transport(service, tmp_path):
     yield service, auth, url, device_token, host_token, restricted
     server.shutdown()
     server.server_close()
+
+
+def test_restart_recovery_reads_only_the_persisted_signed_worker_binding(tmp_path):
+    """A restart cannot rebuild coordinator authority from present config."""
+    duckdb_path = tmp_path / "drover.duckdb"
+    bootstrap(parquet_dir=tmp_path / "parquet", duckdb_path=duckdb_path)
+    registry = HarnessRegistry(duckdb_path)
+    registry.register_host(
+        host_id="studio",
+        display_name="Studio",
+        kind="macos",
+        local_url="http://127.0.0.1:7081",
+    )
+    run_key = "a" * 32
+    registry.create_session(
+        session_id="harness-bound-recovery",
+        host_id="studio",
+        harness="codex",
+        command="codex",
+        mode="structured",
+        status="errored",
+        client_session_id=run_key,
+        source_session_id=f"work/work-{run_key}@0",
+        handoff_mode="work_coordinator",
+    )
+    unsigned = {
+        "run_id": "work-" + run_key,
+        "owner_id": "drover:owner/github-event-1068-native-acceptance",
+        "authority_scope": "implementation",
+        "objective": "bound task",
+        "goal_id": "github-event-1068-native-acceptance",
+        "item_number": 1068,
+        "dispatch_host_id": "studio",
+        "dispatch_harness": "codex",
+    }
+    binding = {
+        **unsigned,
+        "binding_signature": sign_work_coordinator_continuity(unsigned, "hub-secret"),
+    }
+    store = SimpleNamespace(
+        links=lambda **kwargs: [
+            {
+                "work_coordinator_binding_json": json.dumps(binding),
+                "run_key": kwargs["run_key"],
+                "goal_id": "github-event-1068-native-acceptance",
+                "item_number": 1068,
+            }
+        ]
+    )
+    collector = SimpleNamespace(
+        duckdb_path=duckdb_path,
+        work_coordinator_continuity_secret="hub-secret",
+        work_control=SimpleNamespace(store=store),
+    )
+    bridge = HarnessBridge(collector, SimpleNamespace(goals=[]))
+
+    assert bridge.recovery_payload_for_session("harness-bound-recovery") == {
+        "work_coordinator_continuity": binding
+    }
+
+    binding["binding_signature"] = "forged"
+    assert bridge.recovery_payload_for_session("harness-bound-recovery") is None
 
 
 def test_http_reads_auth_launch_and_identity_spoofing(transport):

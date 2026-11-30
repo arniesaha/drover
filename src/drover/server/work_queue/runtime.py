@@ -850,6 +850,74 @@ class HarnessBridge:
             raise WorkDenied("persisted launch target is unavailable")
         return target
 
+    def recovery_payload_for_session(self, session_id):
+        """Return one verified, persisted binding for daemon restart recovery.
+
+        Mutable goal configuration cannot reconstruct a worker's authority.
+        This is therefore limited to the exact launch envelope retained with
+        the one execution link for the missing structured session.
+        """
+        session = self.registry.get_session(session_id)
+        if (
+            session is None
+            or session.handoff_mode != "work_coordinator"
+            or not session.client_session_id
+        ):
+            return None
+        links = self.collector.work_control.store.links(
+            run_key=session.client_session_id
+        )
+        if len(links) != 1:
+            return None
+        raw = links[0].get("work_coordinator_binding_json")
+        if not isinstance(raw, str):
+            return None
+        try:
+            binding = json.loads(raw)
+            parsed, _ = parse_work_coordinator_continuity(
+                {"work_coordinator_continuity": binding},
+                hub_secret=self.collector.work_coordinator_continuity_secret,
+            )
+        except (
+            FactoryObserverRequestError,
+            TypeError,
+            ValueError,
+            json.JSONDecodeError,
+        ):
+            return None
+        if (
+            parsed is None
+            or parsed.run_id != "work-" + session.client_session_id
+            or parsed.source_session_id != session.source_session_id
+            or parsed.dispatch_host_id != session.host_id
+            or parsed.dispatch_harness != session.harness
+            or links[0].get("goal_id") != parsed.goal_id
+            or links[0].get("item_number") != parsed.item_number
+        ):
+            return None
+        if parsed.github_event_delivery_profile_revision is not None:
+            scope = next(
+                (
+                    scope
+                    for scope in self.config.goals
+                    if scope.goal_id == parsed.goal_id
+                ),
+                None,
+            )
+            profile = (
+                scope.github_acceptance_profiles.get(str(parsed.item_number))
+                if scope is not None
+                else None
+            )
+            if (
+                profile is None
+                or profile.revision != parsed.github_event_delivery_profile_revision
+                or scope.github_event_delivery_profiles.get(str(parsed.item_number))
+                != parsed.github_event_delivery_profile_revision
+            ):
+                return None
+        return {"work_coordinator_continuity": binding}
+
     def reserve_work_coordinator_launch(self, binding):
         """Reserve a signed integration binding before the daemon POST.
 

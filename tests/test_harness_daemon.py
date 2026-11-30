@@ -298,7 +298,7 @@ def test_work_coordinator_same_host_central_url_injects_loopback_mcp_route(
         "binding_signature": "opaque-hub-signature",
     }
     try:
-        status, _ = _json_request(
+        status, created = _json_request(
             f"{base_url}/sessions",
             payload={
                 "harness": "codex",
@@ -325,6 +325,8 @@ def test_work_coordinator_same_host_central_url_injects_loopback_mcp_route(
         "http://127.0.0.1:7080"
     )
     assert _bound_work_mcp_overrides(environment)
+    started = state.registry.list_events(created["session_id"])[0]
+    assert started.payload["bound_work_mcp"] == "configured"
     assert not _bound_work_mcp_overrides(
         {**environment, "DROVER_WORK_CONTROL_URL": "http://100.95.157.24:7080"}
     )
@@ -350,7 +352,7 @@ def test_work_coordinator_remote_central_url_does_not_inject_mcp_route(
         "binding_signature": "opaque-hub-signature",
     }
     try:
-        status, _ = _json_request(
+        status, created = _json_request(
             f"{base_url}/sessions",
             payload={
                 "harness": "codex",
@@ -367,7 +369,9 @@ def test_work_coordinator_remote_central_url_does_not_inject_mcp_route(
 
     assert status == 201
     environment = state.structured.starts[0][1]["environment"]
-    assert "DROVER_WORK_CONTROL_URL" not in environment
+    assert environment == {"DROVER_MCP_TOKEN": "test-paired-host-bearer"}
+    started = state.registry.list_events(created["session_id"])[0]
+    assert started.payload["bound_work_mcp"] == "unavailable"
 
 
 def test_work_coordinator_prompt_names_the_resolved_isolated_worktree(tmp_path):
@@ -4217,6 +4221,118 @@ def test_harnessd_recovers_restart_lost_structured_session(tmp_path):
         assert [event.event_type for event in events][-1] == "session.recovered"
     finally:
         _close_structured_sessions(state)
+        state.pty.close_all()
+        server.shutdown()
+        server.server_close()
+
+
+def test_harnessd_recovery_restores_the_exact_bound_work_mcp_environment(tmp_path):
+    """A daemon restart may not resume a coordinator worker without its tools."""
+
+    class RecoverableStructured(_FakeStructuredManager):
+        def __init__(self):
+            super().__init__(harness="codex")
+            self.live = set()
+
+        def is_alive(self, session_id):
+            return session_id in self.live
+
+        def start(self, session_id, *args, **kwargs):
+            super().start(session_id, *args, **kwargs)
+            self.live.add(session_id)
+
+        def close(self, session_id):
+            super().close(session_id)
+            self.live.discard(session_id)
+
+        def record_recovered(self, _session_id, _native_session_id):
+            pass
+
+    server, state, base_url = _start_test_server(tmp_path)
+    state.structured = RecoverableStructured()
+    state.host_token = "test-paired-host-bearer"
+    state.central_url = base_url
+    run_key = "d" * 32
+    session_id = _seed_restart_lost_structured_session(state, tmp_path)
+    state.registry.update_session_status(
+        session_id,
+        "errored",
+        last_error="daemon restarted; structured session lost",
+        ended_at=datetime.now(timezone.utc),
+    )
+    # The persisted session is the durable counterpart to the signed hub
+    # envelope. A mismatched envelope cannot substitute another work item.
+    with state.registry._connect() as con:
+        con.execute(
+            """UPDATE harness_sessions SET client_session_id=?, source_session_id=?,
+               handoff_mode=? WHERE session_id=?""",
+            [run_key, f"work/work-{run_key}@0", "work_coordinator", session_id],
+        )
+    binding = {
+        "run_id": "work-" + run_key,
+        "owner_id": "drover:owner/goal-native",
+        "authority_scope": "implementation",
+        "objective": "complete the bound work",
+        "goal_id": "native-canary-924-848",
+        "item_number": 41,
+        "dispatch_host_id": state.host_id,
+        "dispatch_harness": "codex",
+        "binding_signature": "opaque-hub-signature",
+    }
+    try:
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            _json_request(
+                f"{base_url}/sessions/{session_id}/recover",
+                payload={"native_session_id": "provider-session-1"},
+            )
+        assert refused.value.code == 409
+        assert not state.structured.starts
+
+        with pytest.raises(urllib.error.HTTPError) as mismatched:
+            _json_request(
+                f"{base_url}/sessions/{session_id}/recover",
+                payload={
+                    "native_session_id": "provider-session-1",
+                    "work_coordinator_continuity": {
+                        **binding,
+                        "run_id": "work-" + "e" * 32,
+                    },
+                },
+            )
+        assert mismatched.value.code == 409
+        assert not state.structured.starts
+
+        state.central_url = None
+        with pytest.raises(urllib.error.HTTPError) as route_missing:
+            _json_request(
+                f"{base_url}/sessions/{session_id}/recover",
+                payload={
+                    "native_session_id": "provider-session-1",
+                    "work_coordinator_continuity": binding,
+                },
+            )
+        assert route_missing.value.code == 409
+        assert not state.structured.starts
+        state.central_url = base_url
+
+        status, payload = _json_request(
+            f"{base_url}/sessions/{session_id}/recover",
+            payload={
+                "native_session_id": "provider-session-1",
+                "work_coordinator_continuity": binding,
+            },
+        )
+        assert status == 200
+        assert payload["recovered"] is True
+        environment = state.structured.starts[0][1]["environment"]
+        assert environment == {
+            "DROVER_MCP_TOKEN": "test-paired-host-bearer",
+            "DROVER_WORK_CONTROL_URL": base_url,
+            "DROVER_WORK_RUN_KEY": run_key,
+            "DROVER_WORK_GOAL_ID": "native-canary-924-848",
+            "DROVER_WORK_ITEM_NUMBER": "41",
+        }
+    finally:
         state.pty.close_all()
         server.shutdown()
         server.server_close()
