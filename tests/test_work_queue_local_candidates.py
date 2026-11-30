@@ -236,6 +236,24 @@ def test_bridge_terminal_work_done_requires_bound_done_projection(monkeypatch):
     monkeypatch.setattr(
         FactoryObserverContinuity,
         "status",
+        lambda *_: {
+            "session_id": "worker-session",
+            "worker_state": "started",
+            "events": [
+                {
+                    "report": {
+                        "source": "drover-work-coordinator",
+                        "subject": "worker-session",
+                        "kind": "worker_blocked",
+                    }
+                }
+            ],
+        },
+    )
+    assert bridge.terminal_work_done("bound-run") is False
+    monkeypatch.setattr(
+        FactoryObserverContinuity,
+        "status",
         lambda *_: {"session_id": "other-session", "worker_state": "done"},
     )
     assert bridge.terminal_work_done("bound-run") is False

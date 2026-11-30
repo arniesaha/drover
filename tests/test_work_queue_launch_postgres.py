@@ -24,6 +24,7 @@ from drover.server.harness.registry import HarnessRegistry
 from drover.server.harness.work_coordinator import (
     parse_unverified_work_coordinator_continuity,
     sign_work_coordinator_continuity,
+    work_coordinator_turn_id,
 )
 from drover.server.metrics import MetricsCollector
 from drover.server.work_queue.config import (
@@ -120,6 +121,8 @@ class StubHarnessd:
                     "harness": payload["harness"],
                     "mode": payload["mode"],
                     "status": "running",
+                    "awaiting": "input",
+                    "turn_active": False,
                     "cwd": payload["cwd"],
                 }
                 stub.sessions[session_id] = row
@@ -157,6 +160,14 @@ class StubHarnessd:
                     return
                 if not self.path.startswith("/sessions"):
                     self.send_error(404)
+                    return
+                if self.path.startswith("/sessions/"):
+                    session_id = self.path.removeprefix("/sessions/")
+                    row = stub.sessions.get(session_id)
+                    if row is None:
+                        self.send_error(404)
+                        return
+                    self._json(200, row)
                     return
                 self._json(200, {"sessions": list(stub.sessions.values())})
 
@@ -628,6 +639,73 @@ def _install_github_recovery_profile(service, bridge, provider):
         "repo": scope.repo,
     }
     return scope
+
+
+def test_github_deferred_completion_accepts_bound_terminal_report_before_owner_ack(
+    launch_path, monkeypatch
+):
+    """A successful bound turn must not wait for its downstream owner wake."""
+    service, bridge, registry, provider, harnessd = launch_path
+    _install_github_recovery_profile(service, bridge, provider)
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+    monkeypatch.setattr(
+        provider,
+        "exact_head_check_state",
+        lambda _head, _branch: "green",
+        raising=False,
+    )
+
+    work = service.launch(
+        "launch",
+        866,
+        "deferred-completion-before-owner-ack",
+        5,
+        actor=WorkActor("control:queue-execution", "nix"),
+    )
+    session = registry.get_session(work["session_id"])
+    assert session is not None
+    turn_id = work_coordinator_turn_id("work-" + work["run_key"])
+    registry.append_event(
+        session_id=session.session_id,
+        event_type="user_input",
+        payload={"turn_id": turn_id},
+        seq=1,
+    )
+    registry.append_event(
+        session_id=session.session_id,
+        event_type="assistant_output",
+        payload={"text": "Drover-State: done sha=" + "a" * 40},
+        seq=2,
+    )
+    registry.append_event(
+        session_id=session.session_id,
+        event_type="status",
+        payload={"turn_id": turn_id, "payload": {"exited": 0}},
+        seq=3,
+    )
+    registry.update_session_activity(session.session_id, awaiting="input")
+
+    assert service.update(
+        "launch",
+        866,
+        work["run_key"],
+        "complete",
+        actor=WorkActor("credential:host", "worker", host_id=session.host_id),
+    ) == {"outcome": "deferred"}
+    continuity = FactoryObserverContinuity(service.store.path).status(
+        "work-" + work["run_key"]
+    )
+    assert continuity["worker_state"] != "done"
+    assert any(
+        event["report"]["kind"] == "worker_done" for event in continuity["events"]
+    )
+
+    verification = service.advance_deferred_completion("launch", 866)
+
+    assert verification is not None
+    assert verification["run_role"] == "verify"
+    assert len(harnessd.requests) == 2
+    assert harnessd.requests[-1]["parent_session_id"] == session.session_id
 
 
 def _retain_sessionless_recovery_work_intent(

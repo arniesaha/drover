@@ -640,7 +640,10 @@ class HarnessBridge:
         stranded a deferred verification intent forever. A live session is
         therefore acceptable only when its most recent turn is durably
         finished and it is awaiting input; active, failed, and unknown turns
-        remain ineligible.
+        remain ineligible. A durable terminal worker report is enough to
+        schedule the separate verifier. It must not wait for the native owner
+        to consume that report: effect and acknowledgement are downstream of
+        provider-verified completion.
         """
         session = self.resolve(run_key)
         if session is None or session.handoff_mode != "work_coordinator":
@@ -666,9 +669,23 @@ class HarnessBridge:
             )
         except Exception:  # unknown terminal projection must not schedule a verifier
             return False
-        return (
-            status.get("session_id") == session.session_id
-            and status.get("worker_state") == "done"
+        if status.get("session_id") != session.session_id:
+            return False
+        worker_state = status.get("worker_state")
+        if worker_state in {"blocked", "needs_approval", "blocked:human"}:
+            return False
+        if worker_state == "done":
+            return True
+        events = status.get("events")
+        if not isinstance(events, list):
+            return False
+        return any(
+            isinstance(event, dict)
+            and isinstance((report := event.get("report")), dict)
+            and report.get("source") in {"drover-work-coordinator", "drover"}
+            and report.get("subject") == session.session_id
+            and report.get("kind") in {"worker_done", "worker_brief_completed"}
+            for event in events
         )
 
     def work_coordinator_committed_provenance(self, run_key):
