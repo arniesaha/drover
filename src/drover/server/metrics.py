@@ -381,7 +381,13 @@ def _native_owner_readiness(runner: Any) -> dict[str, Any]:
         if not isinstance(run, Mapping):
             continue
         safe_run: dict[str, str] = {}
-        for key in ("goal_id", "run_id", "state", "error_type"):
+        for key in (
+            "goal_id",
+            "run_id",
+            "state",
+            "error_type",
+            "blocked_reason",
+        ):
             value = run.get(key)
             if isinstance(value, str) and len(value) <= 256:
                 safe_run[key] = value

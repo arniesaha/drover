@@ -450,6 +450,7 @@ def test_readyz_detail_projects_safe_native_owner_process_health(tmp_path, monke
                     "run_id": "work-" + "a" * 64,
                     "state": "failed",
                     "error_type": "ContinuityConflict",
+                    "blocked_reason": "active_owner_claim",
                 }
             ],
         }
@@ -468,6 +469,7 @@ def test_readyz_detail_projects_safe_native_owner_process_health(tmp_path, monke
             "run_id": "work-" + "a" * 64,
             "state": "failed",
             "error_type": "ContinuityConflict",
+            "blocked_reason": "active_owner_claim",
         }
     ]
 
