@@ -213,8 +213,12 @@ def test_bridge_terminal_work_done_requires_bound_done_projection(monkeypatch):
         effective_awaiting=None,
     )
     bridge.resolve = lambda run_key: session
+    declared_state = {"value": "done"}
     bridge.registry = SimpleNamespace(
-        has_successfully_completed_turn=lambda _session_id, _turn_id: True
+        has_successfully_completed_turn=lambda _session_id, _turn_id: True,
+        current_declared_state_for_turn=lambda _session_id, _turn_id: declared_state[
+            "value"
+        ],
     )
     bridge.collector = SimpleNamespace(duckdb_path="ignored")
     observed = []
@@ -227,12 +231,44 @@ def test_bridge_terminal_work_done_requires_bound_done_projection(monkeypatch):
     assert bridge.terminal_work_done("bound-run") is True
     assert observed == ["work-bound-run"]
 
+    declared_state["value"] = "blocked"
     monkeypatch.setattr(
         FactoryObserverContinuity,
         "status",
         lambda *_: {"session_id": "worker-session", "worker_state": "blocked"},
     )
     assert bridge.terminal_work_done("bound-run") is False
+    monkeypatch.setattr(
+        FactoryObserverContinuity,
+        "status",
+        lambda *_: {
+            "session_id": "worker-session",
+            "worker_state": "started",
+            "events": [
+                {
+                    "report": {
+                        "source": "drover-work-coordinator",
+                        "subject": "worker-session",
+                        "kind": "worker_blocked",
+                    }
+                }
+            ],
+        },
+    )
+    assert bridge.terminal_work_done("bound-run") is False
+    monkeypatch.setattr(
+        FactoryObserverContinuity,
+        "status",
+        lambda *_: {"session_id": "worker-session", "worker_state": "started"},
+    )
+    assert bridge.terminal_work_done("bound-run") is False
+    declared_state["value"] = "done"
+    monkeypatch.setattr(
+        FactoryObserverContinuity,
+        "status",
+        lambda *_: {"session_id": "worker-session", "worker_state": "started"},
+    )
+    assert bridge.terminal_work_done("bound-run") is True
     monkeypatch.setattr(
         FactoryObserverContinuity,
         "status",
@@ -256,7 +292,8 @@ def test_bridge_terminal_work_done_accepts_only_finished_idle_reusable_turn(
     bridge.resolve = lambda run_key: session
     bridge.collector = SimpleNamespace(duckdb_path="ignored")
     bridge.registry = SimpleNamespace(
-        has_successfully_completed_turn=lambda _session_id, _turn_id: True
+        has_successfully_completed_turn=lambda _session_id, _turn_id: True,
+        current_declared_state_for_turn=lambda _session_id, _turn_id: "done",
     )
     monkeypatch.setattr(
         FactoryObserverContinuity,
@@ -270,7 +307,8 @@ def test_bridge_terminal_work_done_accepts_only_finished_idle_reusable_turn(
     assert bridge.terminal_work_done("bound-run") is False
     session.effective_awaiting = "input"
     bridge.registry = SimpleNamespace(
-        has_successfully_completed_turn=lambda _session_id, _turn_id: False
+        has_successfully_completed_turn=lambda _session_id, _turn_id: False,
+        current_declared_state_for_turn=lambda _session_id, _turn_id: "done",
     )
     assert bridge.terminal_work_done("bound-run") is False
 

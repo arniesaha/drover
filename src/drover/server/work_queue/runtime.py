@@ -640,7 +640,12 @@ class HarnessBridge:
         stranded a deferred verification intent forever. A live session is
         therefore acceptable only when its most recent turn is durably
         finished and it is awaiting input; active, failed, and unknown turns
-        remain ineligible.
+        remain ineligible. A current, attributed ``Drover-State: done``
+        declaration is enough to schedule the separate verifier. It must not
+        wait for the native owner to consume that report: effect and
+        acknowledgement are downstream of provider-verified completion. The
+        bounded, oldest-first continuity event page cannot supply that
+        declaration because it can retain an older done after a later block.
         """
         session = self.resolve(run_key)
         if session is None or session.handoff_mode != "work_coordinator":
@@ -666,9 +671,13 @@ class HarnessBridge:
             )
         except Exception:  # unknown terminal projection must not schedule a verifier
             return False
+        if status.get("session_id") != session.session_id:
+            return False
         return (
-            status.get("session_id") == session.session_id
-            and status.get("worker_state") == "done"
+            self.registry.current_declared_state_for_turn(
+                session.session_id, expected_turn_id
+            )
+            == "done"
         )
 
     def work_coordinator_committed_provenance(self, run_key):
