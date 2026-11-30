@@ -37,6 +37,23 @@ class _StaleRecovery(Exception):
     """Abort a recovery transaction after its executor lost authority."""
 
 
+def _rearmable_completed_worker_wake(
+    action_json: str | None, payload_json: str | None
+) -> bool:
+    """Whether an exhausted wake can enter fenced native-owner recovery."""
+    try:
+        action = json.loads(action_json or "null")
+        report = json.loads(payload_json or "null")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return False
+    return (
+        isinstance(action, dict)
+        and action.get("type") == "review_worker_result"
+        and isinstance(report, dict)
+        and report.get("kind") in {"worker_done", "worker_brief_completed"}
+    )
+
+
 class NativeOwnerRunner:
     """Deliver at most one outstanding observer action to each native owner."""
 
@@ -783,23 +800,15 @@ class NativeOwnerRunner:
         action = None
         for candidate in rows:
             candidate = dict(zip(columns, candidate))
-            try:
-                candidate_action = json.loads(candidate["action_json"] or "null")
-                report = json.loads(candidate["payload_json"] or "null")
-            except (TypeError, ValueError, json.JSONDecodeError):
-                continue
             # A worker-declared human block must never be reclassified as a
             # native infrastructure failure.  Keep scanning so an earlier
             # worker_started wake cannot starve the completed worker result.
-            if (
-                not isinstance(candidate_action, dict)
-                or candidate_action.get("type") != "review_worker_result"
-                or not isinstance(report, dict)
-                or report.get("kind") not in {"worker_done", "worker_brief_completed"}
+            if not _rearmable_completed_worker_wake(
+                candidate["action_json"], candidate["payload_json"]
             ):
                 continue
             row = candidate
-            action = candidate_action
+            action = json.loads(candidate["action_json"])
             break
         if row is None or action is None:
             return False
@@ -988,7 +997,7 @@ class NativeOwnerRunner:
         assert owner_id is not None
         with control_plane_connection(self.path, timeout=5) as con:
             rows = con.execute(
-                """SELECT r.run_id
+                """SELECT r.run_id, i.action_json, i.payload_json
                    FROM factory_observer_runs r
                    JOIN factory_observer_inbox i ON i.run_id = r.run_id
                    JOIN continuity_owner_turn_claims c
@@ -1003,11 +1012,17 @@ class NativeOwnerRunner:
                         SELECT 1 FROM continuity_owner_recoveries x
                          WHERE x.wake_id = i.event_id AND x.state = 'recovered'
                     )
-                  GROUP BY r.run_id
-                  ORDER BY MIN(r.updated_at), r.run_id""",
+                  ORDER BY r.updated_at, r.run_id, i.received_at, i.event_id""",
                 [owner_id, scope.goal_id, owner_id],
             ).fetchall()
-        return [str(row[0]) for row in rows]
+        run_ids = []
+        for run_id, action_json, payload_json in rows:
+            normalized = str(run_id)
+            if normalized not in run_ids and _rearmable_completed_worker_wake(
+                action_json, payload_json
+            ):
+                run_ids.append(normalized)
+        return run_ids
 
     def _settle_expired_claims(self, scope) -> None:
         """Settle terminal submitted turns; fence receiptless abandonment."""
