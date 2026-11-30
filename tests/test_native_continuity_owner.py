@@ -1646,6 +1646,44 @@ def test_exhausted_worker_wake_is_not_hidden_by_an_earlier_acknowledgement(tmp_p
     assert acknowledged_wake != exhausted_wake
 
 
+def test_only_completed_worker_result_wakes_are_scanned_for_owner_rearm(tmp_path):
+    """An exhausted human block is immutable manual attention, not a rearm candidate."""
+    blocked_runner, _, _, blocked_run_id, _ = _runner(
+        tmp_path / "blocked", event_kind="worker_blocked"
+    )
+    done_runner, _, _, done_run_id, _ = _runner(
+        tmp_path / "done", event_kind="worker_done"
+    )
+
+    for runner, run_id in (
+        (blocked_runner, blocked_run_id),
+        (done_runner, done_run_id),
+    ):
+        assert runner.process_once() == 1
+        with control_plane_connection(runner.path) as con:
+            con.execute(
+                """UPDATE factory_observer_inbox
+                   SET state = 'exhausted', attempts = 3
+                 WHERE run_id = ?""",
+                [run_id],
+            )
+            con.execute(
+                """UPDATE continuity_owner_turn_claims SET state = 'completed'
+                 WHERE run_id = ?""",
+                [run_id],
+            )
+            con.execute(
+                """UPDATE factory_observer_runs SET next_action_json = NULL
+                 WHERE run_id = ?""",
+                [run_id],
+            )
+
+    assert blocked_runner._exhausted_terminal_runs(blocked_runner.config.goals[0]) == []
+    assert done_runner._exhausted_terminal_runs(done_runner.config.goals[0]) == [
+        done_run_id
+    ]
+
+
 def test_acknowledged_idle_owner_turn_completes_claim_and_delivers_successor(tmp_path):
     runner, collector, store, run_id, clock = _runner(tmp_path)
 
