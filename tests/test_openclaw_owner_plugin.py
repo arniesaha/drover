@@ -181,6 +181,73 @@ def test_owner_reply_accepts_optional_expected_effect_attestation(canary):
                 "continuity": {**projection, "unrelated_extra": "rejected"},
             }
         )
+    with pytest.raises(ValueError, match="Field required"):
+        OwnerToolReply.model_validate(
+            {
+                "version": 1,
+                "continuity": {
+                    **projection,
+                    "acknowledged_events": [{"event_id": "a" * 64}],
+                },
+            }
+        )
+
+
+def test_owner_reply_validates_exact_acknowledged_receipt_correlation(canary):
+    store, event_id, _ = canary
+    projection = store.status(RUN)
+    acknowledged = {
+        "event_id": event_id,
+        "attempts": 1,
+        "acknowledged_at": datetime(2026, 11, 30, 12, tzinfo=timezone.utc),
+        "report": projection["events"][0]["report"],
+        "action": {
+            "type": "acknowledge_github_acceptance",
+            "action_id": "observer-action-" + event_id,
+        },
+        "action_intent": {
+            "wake_id": event_id,
+            "action_fingerprint": "observer-action-" + event_id,
+            "state": "complete",
+            "artifact": "github-native-owner:" + "a" * 64,
+            "owner_epoch": 2,
+            "effect_recorded": True,
+        },
+        "owner_claim": {
+            "wake_id": event_id,
+            "client_turn_id": "native-owner-turn",
+            "state": "completed",
+            "owner_epoch": 2,
+            "created_at": datetime(2026, 11, 30, 12, tzinfo=timezone.utc),
+            "updated_at": datetime(2026, 11, 30, 12, 0, 1, tzinfo=timezone.utc),
+        },
+    }
+    reply = OwnerToolReply.model_validate(
+        {
+            "version": 1,
+            "continuity": {**projection, "acknowledged_events": [acknowledged]},
+        }
+    )
+    assert reply.continuity.acknowledged_events[0].action_intent.effect_recorded
+
+    with pytest.raises(ValueError, match="effect marker must match"):
+        OwnerToolReply.model_validate(
+            {
+                "version": 1,
+                "continuity": {
+                    **projection,
+                    "acknowledged_events": [
+                        {
+                            **acknowledged,
+                            "action_intent": {
+                                **acknowledged["action_intent"],
+                                "effect_recorded": False,
+                            },
+                        }
+                    ],
+                },
+            }
+        )
 
 
 def test_canary_parent_owner_poll_receipts_do_not_consume_or_ack(node, canary):

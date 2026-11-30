@@ -288,7 +288,21 @@ def test_github_owner_receipt_recovers_after_effect_before_ack(tmp_path):
         claim_seconds=10,
     )
     assert restarted.process_once() == 1
-    assert store.status(run_id)["inbox_counts"] == {"acknowledged": 1}
+    settled = store.status(run_id)
+    assert settled["inbox_counts"] == {"acknowledged": 1}
+    [acknowledged] = settled["acknowledged_events"]
+    assert acknowledged["event_id"] == action["event_id"]
+    assert acknowledged["report"]["kind"] == "github_acceptance_verified"
+    assert acknowledged["action"]["type"] == "acknowledge_github_acceptance"
+    assert acknowledged["action_intent"] == {
+        "wake_id": action["event_id"],
+        "action_fingerprint": action["action_id"],
+        "state": "complete",
+        "artifact": "github-native-owner:" + "a" * 64,
+        "owner_epoch": epoch,
+        "effect_recorded": True,
+    }
+    assert acknowledged["owner_claim"] is None
     assert len(calls) == 1  # post-receipt recovery does not reread provider facts
     with control_plane_connection(runner.path) as con:
         assert (
@@ -1577,12 +1591,59 @@ def test_restart_after_failed_submission_dead_letters_once(tmp_path):
     assert len(collector.turn_attempts) == 3
     assert status["inbox_counts"] == {"exhausted": 1}
     assert status["worker_state"] == "blocked:human"
+    [event] = status["events"]
+    assert event["delivery_diagnostic"]["first_failure"] == "owner_turn_submit_failed"
+    assert event["delivery_diagnostic"]["recorded_at"] == "2026-10-09T00:00:00+00:00"
     assert store.owner_runs("drover:owner/goal-native") == []
     with control_plane_connection(runner.path) as con:
         [action_json] = con.execute(
             "SELECT action_json FROM factory_observer_inbox WHERE run_id = ?", [run_id]
         ).fetchone()
     assert json.loads(action_json)["escalation"]["state"] == "blocked:human"
+
+
+def test_later_github_ack_remains_joinable_after_worker_done_exhausts(tmp_path):
+    """A later GitHub ACK cannot hide the exact exhausted worker delivery."""
+    runner, collector, store, run_id, clock = _runner(
+        tmp_path, event_kind="worker_done"
+    )
+    collector.failed_turns = 3
+
+    assert runner.process_once() == 0
+    clock.advance(5)
+    for delay in (10, 20):
+        assert runner.process_once() == 0
+        clock.advance(delay)
+    assert runner.process_once() == 0
+
+    github_wake = store.report(
+        run_id,
+        source="github-provider-verdict",
+        source_event_id="verified-1",
+        subject="github acceptance",
+        sequence=0,
+        kind="github_acceptance_verified",
+        summary="provider facts verified",
+    )
+    collector.work_control = SimpleNamespace(
+        github_native_owner_effect=lambda *_args, **_kwargs: "github-native-owner:"
+        + "b" * 64
+    )
+    assert runner.process_once() == 1
+
+    status = store.status(run_id)
+    assert status["owner_handoff"]["state"] == "delivery_exhausted"
+    [exhausted] = status["events"]
+    assert exhausted["report"]["kind"] == "worker_done"
+    assert (
+        exhausted["delivery_diagnostic"]["first_failure"] == "owner_turn_submit_failed"
+    )
+    [acknowledged] = status["acknowledged_events"]
+    assert acknowledged["event_id"] == github_wake
+    assert acknowledged["report"]["kind"] == "github_acceptance_verified"
+    assert acknowledged["action"]["type"] == "acknowledge_github_acceptance"
+    assert acknowledged["action_intent"]["state"] == "complete"
+    assert acknowledged["action_intent"]["effect_recorded"] is True
 
 
 def _acknowledge_current_wake(store, run_id, owner_id):
@@ -1644,6 +1705,18 @@ def test_exhausted_worker_wake_is_not_hidden_by_an_earlier_acknowledgement(tmp_p
     assert status["next_action"] is None
     assert not status["owner_wake"]
     assert acknowledged_wake != exhausted_wake
+    # The aggregate count alone cannot identify which wake was acknowledged
+    # or whether its native effect receipt was complete.  Keep the exhausted
+    # terminal wake visible while retaining a bounded correlation record for
+    # the earlier acknowledgement.
+    [acknowledged] = status["acknowledged_events"]
+    assert acknowledged["event_id"] == acknowledged_wake
+    assert acknowledged["report"]["kind"] == "worker_started"
+    assert acknowledged["action"]["type"] == "observe_worker_start"
+    assert acknowledged["action_intent"]["state"] == "complete"
+    assert acknowledged["action_intent"]["effect_recorded"] is True
+    assert acknowledged["owner_claim"] is not None
+    assert acknowledged["owner_claim"]["wake_id"] == acknowledged_wake
 
 
 def test_only_completed_worker_result_wakes_are_scanned_for_owner_rearm(tmp_path):

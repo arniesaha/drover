@@ -1662,6 +1662,23 @@ class FactoryObserverContinuity:
                     "SELECT * FROM factory_observer_inbox WHERE event_id = ?",
                     [action["event_id"]],
                 )
+                # The durable action on the run is the canonical delivery
+                # identity.  A native owner can additionally retain one safe
+                # first-failure category on the inbox row.  Carry that
+                # diagnostic through retries and exhaustion without allowing
+                # it to alter the action ID or delivery semantics.
+                try:
+                    delivered_action = json.loads(event["action_json"] or "null")
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    delivered_action = None
+                if (
+                    isinstance(delivered_action, dict)
+                    and isinstance(delivered_action.get("delivery_diagnostic"), dict)
+                    and "delivery_diagnostic" not in action
+                ):
+                    action["delivery_diagnostic"] = delivered_action[
+                        "delivery_diagnostic"
+                    ]
                 if event["state"] == "exhausted" or event["next_delivery_at"] > now:
                     return None
                 # A later terminal report for this exact worker supersedes a
@@ -2117,6 +2134,11 @@ class FactoryObserverContinuity:
                     if isinstance(event_action, dict)
                     else None
                 )
+                diagnostic = (
+                    event_action.get("delivery_diagnostic")
+                    if isinstance(event_action, dict)
+                    else None
+                )
                 successor = (
                     escalation.get("successor_wake_id")
                     if isinstance(escalation, dict)
@@ -2135,8 +2157,100 @@ class FactoryObserverContinuity:
                             if successor is not None
                             else {}
                         ),
+                        **(
+                            {"delivery_diagnostic": diagnostic}
+                            if isinstance(diagnostic, dict)
+                            else {}
+                        ),
                     }
                 )
+            # Acknowledged deliveries are deliberately omitted from ``events``
+            # so a recovery page cannot mistake historical success for work
+            # still needing delivery.  Aggregate counts alone cannot identify
+            # which wake was acknowledged, though, nor prove that the native
+            # action receipt for that wake reached ``complete``.  Keep a
+            # bounded, read-only correlation page for operators investigating a
+            # later exhausted wake.  It never participates in delivery,
+            # acknowledgement, or recovery decisions.
+            acknowledged_events = []
+            acknowledged_rows = con.execute(
+                """SELECT event_id, attempts, acknowledged_at, payload_json, action_json
+                FROM factory_observer_inbox
+                WHERE run_id = ? AND state = 'acknowledged' AND source <> ?
+                ORDER BY acknowledged_at DESC, event_id DESC LIMIT ?""",
+                [run_id, OWNER_TELEMETRY_SOURCE, limit],
+            ).fetchall()
+            has_claim_epoch = con.execute(
+                """SELECT count(*) FROM information_schema.columns
+                WHERE table_name = 'continuity_owner_turn_claims'
+                AND column_name = 'owner_epoch'"""
+            ).fetchone()[0]
+            claim_epoch = "owner_epoch" if has_claim_epoch else "NULL"
+            for (
+                eid,
+                attempts,
+                acknowledged_at,
+                payload,
+                action_payload,
+            ) in acknowledged_rows:
+                try:
+                    event_action = json.loads(action_payload or "null")
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    event_action = None
+                entry = {
+                    "event_id": eid,
+                    "attempts": attempts,
+                    "acknowledged_at": (
+                        acknowledged_at.isoformat() if acknowledged_at else None
+                    ),
+                    "report": json.loads(payload),
+                    "action": (
+                        {
+                            "type": event_action.get("type"),
+                            "action_id": event_action.get("action_id"),
+                        }
+                        if isinstance(event_action, dict)
+                        else None
+                    ),
+                    "action_intent": None,
+                    "owner_claim": None,
+                }
+                action_id = (
+                    event_action.get("action_id")
+                    if isinstance(event_action, dict)
+                    else None
+                )
+                if isinstance(action_id, str):
+                    receipt = _row(
+                        con,
+                        """SELECT wake_id, action_fingerprint, state, artifact, owner_epoch
+                        FROM continuity_owner_action_intents
+                        WHERE wake_id = ? AND action_fingerprint = ?""",
+                        [eid, action_id],
+                    )
+                    if receipt is not None:
+                        entry["action_intent"] = {
+                            **_intent_wire(receipt),
+                            "owner_epoch": receipt["owner_epoch"],
+                            "effect_recorded": receipt["state"] == "complete",
+                        }
+                claim = _row(
+                    con,
+                    f"""SELECT wake_id, client_turn_id, state, {claim_epoch} AS owner_epoch,
+                    created_at, updated_at FROM continuity_owner_turn_claims
+                    WHERE wake_id = ?""",
+                    [eid],
+                )
+                if claim is not None:
+                    entry["owner_claim"] = {
+                        "wake_id": claim["wake_id"],
+                        "client_turn_id": claim["client_turn_id"],
+                        "state": claim["state"],
+                        "owner_epoch": claim["owner_epoch"],
+                        "created_at": claim["created_at"].isoformat(),
+                        "updated_at": claim["updated_at"].isoformat(),
+                    }
+                acknowledged_events.append(entry)
             action = (
                 json.loads(run["next_action_json"]) if run["next_action_json"] else None
             )
@@ -2268,6 +2382,7 @@ class FactoryObserverContinuity:
                     "errors": receipt_errors,
                 },
                 "events": events,
+                "acknowledged_events": acknowledged_events,
                 # ``inbox_counts`` intentionally coalesces superseded start
                 # observations; pagination still exposes each durable event.
                 "has_more": visible_total > len(events),
