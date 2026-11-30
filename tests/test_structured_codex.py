@@ -435,6 +435,34 @@ def test_work_coordinator_mcp_uses_bound_stdio_bridge_without_listener():
     assert argv[-2:] == ["--", "complete the bound work"]
 
 
+def test_recovered_bound_work_forks_the_native_thread_with_its_stdio_bridge():
+    env = {
+        "DROVER_WORK_CONTROL_URL": "http://127.0.0.1:28180",
+        "DROVER_WORK_RUN_KEY": "a" * 32,
+        "DROVER_WORK_GOAL_ID": "native-canary-924-848",
+        "DROVER_WORK_ITEM_NUMBER": "41",
+        "DROVER_MCP_TOKEN": "launch-only-bearer",
+    }
+    driver = CodexDriver(
+        ["codex"],
+        None,
+        lambda _message: None,
+        native_session_id="prior-thread",
+        env=env,
+        fork_native_session=True,
+    )
+
+    argv = driver._argv_for("continue the bound work")
+
+    assert "mcp_servers.drover.command" in " ".join(argv)
+    assert argv[argv.index("exec") : argv.index("exec") + 3] == [
+        "exec",
+        "fork",
+        "prior-thread",
+    ]
+    assert "launch-only-bearer" not in " ".join(argv)
+
+
 @pytest.mark.parametrize(
     "url",
     [

@@ -228,6 +228,7 @@ class CodexAdapter(_WorktreeAdapter, _StructuredAdapter):
             emit,
             native_session_id=request.native_session_id,
             env=request.environment,
+            fork_native_session=request.fork_native_session,
         )
 
     def native_sessions(self, *, home: Path, cwd: str | None) -> list[dict]:
