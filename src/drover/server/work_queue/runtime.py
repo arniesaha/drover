@@ -640,10 +640,12 @@ class HarnessBridge:
         stranded a deferred verification intent forever. A live session is
         therefore acceptable only when its most recent turn is durably
         finished and it is awaiting input; active, failed, and unknown turns
-        remain ineligible. A durable terminal worker report is enough to
-        schedule the separate verifier. It must not wait for the native owner
-        to consume that report: effect and acknowledgement are downstream of
-        provider-verified completion.
+        remain ineligible. A current, attributed ``Drover-State: done``
+        declaration is enough to schedule the separate verifier. It must not
+        wait for the native owner to consume that report: effect and
+        acknowledgement are downstream of provider-verified completion. The
+        bounded, oldest-first continuity event page cannot supply that
+        declaration because it can retain an older done after a later block.
         """
         session = self.resolve(run_key)
         if session is None or session.handoff_mode != "work_coordinator":
@@ -671,21 +673,11 @@ class HarnessBridge:
             return False
         if status.get("session_id") != session.session_id:
             return False
-        worker_state = status.get("worker_state")
-        if worker_state in {"blocked", "needs_approval", "blocked:human"}:
-            return False
-        if worker_state == "done":
-            return True
-        events = status.get("events")
-        if not isinstance(events, list):
-            return False
-        return any(
-            isinstance(event, dict)
-            and isinstance((report := event.get("report")), dict)
-            and report.get("source") in {"drover-work-coordinator", "drover"}
-            and report.get("subject") == session.session_id
-            and report.get("kind") in {"worker_done", "worker_brief_completed"}
-            for event in events
+        return (
+            self.registry.current_declared_state_for_turn(
+                session.session_id, expected_turn_id
+            )
+            == "done"
         )
 
     def work_coordinator_committed_provenance(self, run_key):

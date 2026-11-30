@@ -2832,6 +2832,83 @@ class HarnessRegistry:
                 pending_success = True
         return submitted and successful
 
+    def current_declared_state_for_turn(
+        self, session_id: str, turn_id: str
+    ) -> str | None:
+        """Return the current declaration only when it belongs to ``turn_id``.
+
+        ``harness_worker_states`` is deliberately a one-row current projection:
+        an intervening input replaces a previous ``done`` declaration with
+        ``working``, and a later blocked or approval declaration replaces it
+        again.  The continuity inbox is not suitable for this decision because
+        its recovery page is bounded and oldest-first.  Bind the projection
+        back to the exact submitted input and the event that produced it before
+        allowing it to affect a deferred coordinator transition.
+        """
+        from drover.server.harness.worker_state import _message_text, parse_state_line
+
+        with self._connect() as con:
+            rows = _rows(
+                con,
+                """SELECT event_id, event_type FROM harness_events
+                WHERE session_id = ? AND event_type IN ('user_input', 'assistant_output')
+                ORDER BY created_at, COALESCE(seq, 0), event_id""",
+                [session_id],
+            )
+            payloads = self._event_payloads(
+                con, [str(row.get("event_id") or "") for row in rows]
+            )
+            state_rows = _rows(
+                con,
+                """SELECT state, declared, source_event_id
+                FROM harness_worker_states WHERE session_id = ?""",
+                [session_id],
+            )
+
+        if len(state_rows) != 1:
+            return None
+        state_row = state_rows[0]
+        state = state_row.get("state")
+        declared = state_row.get("declared")
+        source_event_id = state_row.get("source_event_id")
+        if (
+            not declared
+            or not isinstance(state, str)
+            or not isinstance(source_event_id, str)
+        ):
+            return None
+
+        submitted_at = None
+        source_at = None
+        source_payload: dict[str, Any] | None = None
+        for index, event in enumerate(rows):
+            event_id = str(event.get("event_id") or "")
+            event_type = event.get("event_type")
+            try:
+                payload = json.loads(payloads.get(event_id) or "{}")
+            except (TypeError, ValueError):
+                return None
+            if not isinstance(payload, dict):
+                return None
+            if event_type == "user_input":
+                if submitted_at is not None:
+                    # A later turn (including a duplicate delivery that could
+                    # still be active) closes this turn's authority window.
+                    return None
+                if payload.get("turn_id") == turn_id:
+                    submitted_at = index
+                continue
+            if event_id == source_event_id:
+                source_at = index
+                source_payload = payload
+
+        if submitted_at is None or source_at is None or source_at <= submitted_at:
+            return None
+        parsed = parse_state_line(_message_text(source_payload or {}))
+        if not parsed or parsed.get("state") != state:
+            return None
+        return state
+
     def has_successfully_completed_resumable_turn(
         self, session_id: str, turn_id: str, *, harness: str
     ) -> bool:

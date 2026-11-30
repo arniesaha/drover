@@ -665,23 +665,33 @@ def test_github_deferred_completion_accepts_bound_terminal_report_before_owner_a
     session = registry.get_session(work["session_id"])
     assert session is not None
     turn_id = work_coordinator_turn_id("work-" + work["run_key"])
-    registry.append_event(
-        session_id=session.session_id,
-        event_type="user_input",
-        payload={"turn_id": turn_id},
-        seq=1,
-    )
-    registry.append_event(
-        session_id=session.session_id,
-        event_type="assistant_output",
-        payload={"text": "Drover-State: done sha=" + "a" * 40},
-        seq=2,
-    )
-    registry.append_event(
-        session_id=session.session_id,
-        event_type="status",
-        payload={"turn_id": turn_id, "payload": {"exited": 0}},
-        seq=3,
+    assert (
+        registry.ingest_structured_events(
+            [
+                {
+                    "event_id": "deferred-input",
+                    "session_id": session.session_id,
+                    "event_type": "user_input",
+                    "payload": {"turn_id": turn_id},
+                    "seq": 1,
+                },
+                {
+                    "event_id": "deferred-done",
+                    "session_id": session.session_id,
+                    "event_type": "assistant_output",
+                    "payload": {"text": "Drover-State: done sha=" + "a" * 40},
+                    "seq": 2,
+                },
+                {
+                    "event_id": "deferred-exit",
+                    "session_id": session.session_id,
+                    "event_type": "status",
+                    "payload": {"turn_id": turn_id, "payload": {"exited": 0}},
+                    "seq": 3,
+                },
+            ]
+        )
+        == 3
     )
     registry.update_session_activity(session.session_id, awaiting="input")
 
@@ -696,8 +706,8 @@ def test_github_deferred_completion_accepts_bound_terminal_report_before_owner_a
         "work-" + work["run_key"]
     )
     assert continuity["worker_state"] != "done"
-    assert any(
-        event["report"]["kind"] == "worker_done" for event in continuity["events"]
+    assert (
+        registry.current_declared_state_for_turn(session.session_id, turn_id) == "done"
     )
 
     verification = service.advance_deferred_completion("launch", 866)
@@ -706,6 +716,150 @@ def test_github_deferred_completion_accepts_bound_terminal_report_before_owner_a
     assert verification["run_role"] == "verify"
     assert len(harnessd.requests) == 2
     assert harnessd.requests[-1]["parent_session_id"] == session.session_id
+
+
+@pytest.mark.parametrize(
+    "state_line",
+    [
+        "Drover-State: blocked reason=waiting-for-owner",
+        "Drover-State: needs-approval gate=human reason=owner-review",
+    ],
+)
+def test_github_deferred_completion_refuses_newer_pending_worker_state(
+    launch_path, monkeypatch, state_line
+):
+    """A later pending declaration must override the earlier exact done report."""
+    service, bridge, registry, provider, harnessd = launch_path
+    _install_github_recovery_profile(service, bridge, provider)
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+    monkeypatch.setattr(
+        provider,
+        "exact_head_check_state",
+        lambda _head, _branch: "green",
+        raising=False,
+    )
+
+    work = service.launch(
+        "launch",
+        866,
+        "deferred-completion-pending-state-" + state_line.split()[1],
+        5,
+        actor=WorkActor("control:queue-execution", "nix"),
+    )
+    session = registry.get_session(work["session_id"])
+    assert session is not None
+    turn_id = work_coordinator_turn_id("work-" + work["run_key"])
+    assert (
+        registry.ingest_structured_events(
+            [
+                {
+                    "event_id": "pending-input-" + state_line.split()[1],
+                    "session_id": session.session_id,
+                    "event_type": "user_input",
+                    "payload": {"turn_id": turn_id},
+                    "seq": 1,
+                },
+                {
+                    "event_id": "pending-done-" + state_line.split()[1],
+                    "session_id": session.session_id,
+                    "event_type": "assistant_output",
+                    "payload": {"text": "Drover-State: done sha=" + "a" * 40},
+                    "seq": 2,
+                },
+                {
+                    "event_id": "pending-block-" + state_line.split()[1],
+                    "session_id": session.session_id,
+                    "event_type": "assistant_output",
+                    "payload": {"text": state_line},
+                    "seq": 3,
+                },
+                {
+                    "event_id": "pending-exit-" + state_line.split()[1],
+                    "session_id": session.session_id,
+                    "event_type": "status",
+                    "payload": {"turn_id": turn_id, "payload": {"exited": 0}},
+                    "seq": 4,
+                },
+            ]
+        )
+        == 4
+    )
+    registry.update_session_activity(session.session_id, awaiting="input")
+
+    assert service.update(
+        "launch",
+        866,
+        work["run_key"],
+        "complete",
+        actor=WorkActor("credential:host", "worker", host_id=session.host_id),
+    ) == {"outcome": "deferred"}
+    continuity = FactoryObserverContinuity(service.store.path).status(
+        "work-" + work["run_key"]
+    )
+    # The owner has not consumed either declaration, so its run projection is
+    # deliberately not the terminal state source for this decision.
+    assert continuity["worker_state"] != "done"
+    assert registry.current_declared_state_for_turn(session.session_id, turn_id) == (
+        state_line.split()[1].replace("-", "_")
+    )
+
+    assert bridge.terminal_work_done(work["run_key"]) is False
+    assert service.advance_deferred_completion("launch", 866) is None
+    assert len(harnessd.requests) == 1
+
+
+def test_terminal_work_done_refuses_stale_done_after_newer_input(launch_path):
+    """A current state row cannot lend an earlier done to the next turn."""
+    service, bridge, registry, _provider, _harnessd = launch_path
+    work = service.launch(
+        "launch",
+        866,
+        "terminal-work-done-stale-input",
+        5,
+        actor=WorkActor("control:queue-execution", "nix"),
+    )
+    session = registry.get_session(work["session_id"])
+    assert session is not None
+    turn_id = work_coordinator_turn_id("work-" + work["run_key"])
+    assert (
+        registry.ingest_structured_events(
+            [
+                {
+                    "event_id": "stale-input-exact",
+                    "session_id": session.session_id,
+                    "event_type": "user_input",
+                    "payload": {"turn_id": turn_id},
+                    "seq": 1,
+                },
+                {
+                    "event_id": "stale-done",
+                    "session_id": session.session_id,
+                    "event_type": "assistant_output",
+                    "payload": {"text": "Drover-State: done sha=" + "a" * 40},
+                    "seq": 2,
+                },
+                {
+                    "event_id": "stale-exit",
+                    "session_id": session.session_id,
+                    "event_type": "status",
+                    "payload": {"turn_id": turn_id, "payload": {"exited": 0}},
+                    "seq": 3,
+                },
+                {
+                    "event_id": "stale-newer-input",
+                    "session_id": session.session_id,
+                    "event_type": "user_input",
+                    "payload": {"turn_id": "newer-turn"},
+                    "seq": 4,
+                },
+            ]
+        )
+        == 4
+    )
+    registry.update_session_activity(session.session_id, awaiting="input")
+
+    assert registry.current_declared_state_for_turn(session.session_id, turn_id) is None
+    assert bridge.terminal_work_done(work["run_key"]) is False
 
 
 def _retain_sessionless_recovery_work_intent(
