@@ -169,6 +169,25 @@ class NativeOwnerRunner:
                     return host
         return None
 
+    @staticmethod
+    def _matches_native_owner_session(scope, link: dict, session) -> bool:
+        """Require the durable link to resolve only its dedicated owner session."""
+        expected_cwd = scope.execution_cwds.get(session.host_id)
+        if expected_cwd is None:
+            return False
+        if (
+            session.handoff_mode != "drover_native_continuity_owner"
+            or session.mode != "structured"
+            or session.harness != scope.continuity_owner_harness
+            or session.client_session_id != link["client_session_id"]
+            or session.cwd != expected_cwd
+        ):
+            return False
+        return not (
+            scope.continuity_owner_model is not None
+            and session.model != scope.continuity_owner_model
+        )
+
     def _session(self, scope, *, launch=True) -> str | None:
         link = self._link(scope)
         session = (
@@ -178,6 +197,17 @@ class NativeOwnerRunner:
         )
         if session is None:
             session = self.registry.session_by_client_id(link["client_session_id"])
+        if session is not None and not self._matches_native_owner_session(
+            scope, link, session
+        ):
+            if link.get(
+                "credential_id"
+            ) and not self.credentials.revoke_owner_credential(
+                link["owner_id"], link["credential_id"]
+            ):
+                return None
+            link = self._replace_link(scope, link)
+            session = None
         host = self.registry.get_host(session.host_id) if session is not None else None
         if (
             session is not None
