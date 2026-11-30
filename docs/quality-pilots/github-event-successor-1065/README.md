@@ -41,16 +41,16 @@ host=Arnabs-Mac-Studio
 template=native-owner-canary-848
 mkdir -p "$(dirname "$projection")"
 python3 -I "$packet/verify-live-brief.py" --execution-cwd "$execution_cwd" \
-  --brief-ref docs/quality-pilots/github-event-successor-1051-r2/owner-held-live-brief.md
+  --brief-ref docs/quality-pilots/github-event-successor-1065/owner-held-live-brief.md
 python3 -I "$packet/prepare-private-config.py" --baseline-config "$baseline" \
   --native-template-goal "$template" --execution-host "$host" \
   --execution-cwd "$execution_cwd" \
-  --brief-ref docs/quality-pilots/github-event-successor-1051-r2/owner-held-live-brief.md \
+  --brief-ref docs/quality-pilots/github-event-successor-1065/owner-held-live-brief.md \
   --profile "$packet/profile-candidate.json" --output "$projection"
 python3 -I "$packet/validate-private-config.py" --baseline-config "$baseline" \
   --native-template-goal "$template" --execution-host "$host" \
   --execution-cwd "$execution_cwd" \
-  --brief-ref docs/quality-pilots/github-event-successor-1051-r2/owner-held-live-brief.md \
+  --brief-ref docs/quality-pilots/github-event-successor-1065/owner-held-live-brief.md \
   --projection "$projection"
 ```
 
