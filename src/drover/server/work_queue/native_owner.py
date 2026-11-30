@@ -60,6 +60,7 @@ class NativeOwnerRunner:
         self._process_active = False
         self._process_waiting = 0
         self._last_process: dict = {"state": "not_run", "runs": []}
+        self._active_run_report: dict | None = None
         # Signed M2 handoffs intentionally stop only this hub incarnation after
         # an exact receipt completes. A recreated runner then fences a successor
         # epoch before reconciling the same durable wake.
@@ -1424,19 +1425,28 @@ class NativeOwnerRunner:
     def _process_run(self, scope, run_id: str) -> bool:
         owner_id = self._owner(scope)
         assert owner_id is not None
+        report = self._active_run_report
+
+        def blocked(reason: str) -> bool:
+            if report is not None:
+                report["blocked_reason"] = reason
+            return False
+
         self._rearm_exhausted_terminal_delivery(scope, run_id)
         session_id = self._session(scope, launch=False)
         if session_id:
             self._complete_finished_claim(scope, session_id)
         self._settle_expired_claims(scope)
         if self._block_permanent_start_delivery(scope, run_id):
-            return False
+            return blocked("permanent_start_delivery")
         # Recovery is session-scoped while the submitted owner turn is wake-
         # scoped.  An older failed turn on a reused session must never fence
         # the current claimed wake before its exact acknowledgement settles.
         # Expired claims have already taken their bounded settlement path above.
-        if self._renew_active_claim_lease(scope) or self._has_active_claim(scope):
-            return False
+        if self._renew_active_claim_lease(scope):
+            return blocked("active_owner_claim_renewed")
+        if self._has_active_claim(scope):
+            return blocked("active_owner_claim")
         status = self.continuity.status(run_id)
         if self._m2_ack_recovery_needed(status):
             action = status["next_action"]
@@ -1447,16 +1457,16 @@ class NativeOwnerRunner:
             phase = self._m2_ack_handoffs.get(handoff)
             if phase is None:
                 if not self._recover_session(scope, run_id):
-                    return False
+                    return blocked("m2_ack_recovery_failed")
                 # This process has now performed the one durable recovery
                 # fence. It may dispatch the same wake once it is due again.
                 self._m2_ack_handoffs[handoff] = "recovered"
-                return False
+                return blocked("m2_ack_recovery_pending")
             if phase == "initial":
-                return False
+                return blocked("m2_ack_handoff_pending")
         if self._recovery_needed(scope, run_id, session_id):
             if not self._recover_session(scope, run_id):
-                return False
+                return blocked("owner_session_recovery_failed")
             session_id = None
         # A completed claim only proves that its exact prior wake settled.  It
         # does not reserve the reusable structured session against a different
@@ -1464,10 +1474,10 @@ class NativeOwnerRunner:
         # state before ``consume`` keeps this wake pending rather than spending
         # a delivery attempt on a submit that the shared owner must reject.
         if session_id is not None and not self._owner_session_turn_idle(session_id):
-            return False
+            return blocked("owner_session_busy")
         status = self.continuity.status(run_id)
         if not self._expected_effect_materialized(status):
-            return False
+            return blocked("expected_effect_not_materialized")
         owner = status["owner"]
         prior_epoch = owner["epoch"] if owner["id"] == owner_id else None
         epoch = prior_epoch if owner["live"] else None
@@ -1492,20 +1502,21 @@ class NativeOwnerRunner:
             run_id, owner_id=owner_id, owner_epoch=lease["owner_epoch"]
         )
         if action is None:
-            return False
+            return blocked("delivery_not_due")
         if action.get("type") == "acknowledge_github_acceptance":
-            return self._settle_github_acceptance(
+            settled = self._settle_github_acceptance(
                 scope, run_id, action, lease["owner_epoch"]
             )
+            return settled or blocked("github_receipt_not_settled")
         if session_id is None:
             session_id = self._session(scope)
             if session_id is None:
-                return False
+                return blocked("owner_session_unavailable")
         turn_id = self._claim(
             scope, run_id, session_id, action["event_id"], lease["owner_epoch"]
         )
         if turn_id is None:
-            return False
+            return blocked("owner_claim_unavailable")
         response, _ = self.collector.proxy_harness_session_action(
             session_id,
             "turns",
@@ -1529,7 +1540,7 @@ class NativeOwnerRunner:
                 self._m2_ack_handoffs[(run_id, action["event_id"])] = "initial"
             return True
         self._release_failed_claim(session_id, action["event_id"], turn_id)
-        return False
+        return blocked("owner_turn_submit_failed")
 
     def _surface_deployment_gate(self, scope, run_id: str) -> bool:
         """Durably surface one signed human gate without dispatching an owner turn."""
@@ -1621,6 +1632,7 @@ class NativeOwnerRunner:
                 run = {"goal_id": scope.goal_id, "run_id": run_id}
                 report["runs"].append(run)
                 try:
+                    self._active_run_report = run
                     delivered = self._process_run(scope, run_id)
                 except Exception as exc:
                     # A durable fenced failure is retained for retry. It must
@@ -1630,6 +1642,8 @@ class NativeOwnerRunner:
                     run.update(state="failed", error_type=type(exc).__name__)
                     report["state"] = "partial_failure"
                     continue
+                finally:
+                    self._active_run_report = None
                 run["state"] = "dispatched" if delivered else "not_dispatched"
                 dispatched += int(delivered)
         if report["state"] == "running":

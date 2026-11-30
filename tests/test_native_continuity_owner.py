@@ -1229,7 +1229,7 @@ def test_expired_sent_claim_with_completed_receipt_settles_for_successor(tmp_pat
 
 
 def test_expired_sent_claim_without_receipt_remains_fenced(tmp_path):
-    runner, collector, _, _, clock = _runner(tmp_path)
+    runner, collector, _, run_id, clock = _runner(tmp_path)
     assert runner.process_once() == 1
     owner_session = runner.registry.session_by_client_id(
         collector.launches[0][1]["client_session_id"]
@@ -1241,6 +1241,14 @@ def test_expired_sent_claim_without_receipt_remains_fenced(tmp_path):
     assert runner._has_active_claim(runner.config.goals[0])
     assert runner.process_once() == 0
     assert len(collector.turn_attempts) == 1
+    assert runner.observability()["runs"] == [
+        {
+            "goal_id": "goal-native",
+            "run_id": run_id,
+            "state": "not_dispatched",
+            "blocked_reason": "active_owner_claim",
+        }
+    ]
 
 
 def test_failed_owner_launches_exhaust_wake_once(tmp_path):
