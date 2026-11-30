@@ -3233,14 +3233,8 @@ class HarnessRequestHandler(BaseHTTPRequestHandler):
                 "branch": session_worktree.branch,
                 "repo_root": session_worktree.repo_root,
             }
-        self._safe_append_event(
-            session_id=session_id,
-            event_type="session.started",
-            payload=started_payload,
-            seq=0,
-        )
-
         child_environment: dict[str, str] = {}
+        bound_work_mcp_state: str | None = None
         if owner_bearer is not None:
             # Native owner tools use the normal MCP client, which reads
             # DROVER_MCP_TOKEN.  Keep the explicit owner name for the prompt,
@@ -3270,6 +3264,22 @@ class HarnessRequestHandler(BaseHTTPRequestHandler):
                     DROVER_WORK_GOAL_ID=work_continuity.goal_id,
                     DROVER_WORK_ITEM_NUMBER=str(work_continuity.item_number),
                 )
+                bound_work_mcp_state = "configured"
+            else:
+                bound_work_mcp_state = "unavailable"
+        elif work_continuity is not None:
+            bound_work_mcp_state = "unavailable"
+        if bound_work_mcp_state is not None:
+            # The launch record is deliberately secretless: it distinguishes
+            # an absent per-worker MCP registration from a later Codex/MCP
+            # child failure without persisting the bearer, route, or binding.
+            started_payload["bound_work_mcp"] = bound_work_mcp_state
+        self._safe_append_event(
+            session_id=session_id,
+            event_type="session.started",
+            payload=started_payload,
+            seq=0,
+        )
         try:
             self.server.state.structured.start(
                 session_id,

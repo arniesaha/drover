@@ -298,7 +298,7 @@ def test_work_coordinator_same_host_central_url_injects_loopback_mcp_route(
         "binding_signature": "opaque-hub-signature",
     }
     try:
-        status, _ = _json_request(
+        status, created = _json_request(
             f"{base_url}/sessions",
             payload={
                 "harness": "codex",
@@ -325,6 +325,8 @@ def test_work_coordinator_same_host_central_url_injects_loopback_mcp_route(
         "http://127.0.0.1:7080"
     )
     assert _bound_work_mcp_overrides(environment)
+    started = state.registry.list_events(created["session_id"])[0]
+    assert started.payload["bound_work_mcp"] == "configured"
     assert not _bound_work_mcp_overrides(
         {**environment, "DROVER_WORK_CONTROL_URL": "http://100.95.157.24:7080"}
     )
@@ -350,7 +352,7 @@ def test_work_coordinator_remote_central_url_does_not_inject_mcp_route(
         "binding_signature": "opaque-hub-signature",
     }
     try:
-        status, _ = _json_request(
+        status, created = _json_request(
             f"{base_url}/sessions",
             payload={
                 "harness": "codex",
@@ -368,6 +370,8 @@ def test_work_coordinator_remote_central_url_does_not_inject_mcp_route(
     assert status == 201
     environment = state.structured.starts[0][1]["environment"]
     assert "DROVER_WORK_CONTROL_URL" not in environment
+    started = state.registry.list_events(created["session_id"])[0]
+    assert started.payload["bound_work_mcp"] == "unavailable"
 
 
 def test_work_coordinator_prompt_names_the_resolved_isolated_worktree(tmp_path):
