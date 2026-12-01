@@ -2967,11 +2967,27 @@ class HarnessRegistry:
         is accepted only in the exact input window and only for the complete
         success result emitted by the supported Claude driver.
         """
+        return (
+            self.successfully_completed_resumable_turn_at(
+                session_id, turn_id, harness=harness
+            )
+            is not None
+        )
+
+    def successfully_completed_resumable_turn_at(
+        self, session_id: str, turn_id: str, *, harness: str
+    ) -> datetime | None:
+        """Return the exact successful resumable turn's durable event time.
+
+        The timestamp is the terminal event for this exact input, never the
+        mutable session activity projection. A later input, error, or status
+        closes the authority window exactly as the boolean reader does.
+        """
         if harness not in {"codex", "claude-code"}:
-            return False
+            return None
         with self._connect() as con:
             rows = con.execute(
-                """SELECT event_id, event_type FROM harness_events
+                """SELECT event_id, event_type, created_at FROM harness_events
                 WHERE session_id = ? AND event_type IN ('user_input', 'status', 'error')
                 ORDER BY created_at, COALESCE(seq, 0), event_id""",
                 [session_id],
@@ -2979,37 +2995,37 @@ class HarnessRegistry:
             payloads = self._event_payloads(con, [str(row[0]) for row in rows])
 
         submitted = False
-        settled = False
-        for event_id, event_type in rows:
+        settled_at = None
+        for event_id, event_type, created_at in rows:
             try:
                 payload = json.loads(payloads.get(str(event_id)) or "{}")
             except (TypeError, ValueError):
-                return False
+                return None
             if not isinstance(payload, dict):
-                return False
+                return None
             if event_type == "user_input":
                 submitted_turn_id = payload.get("turn_id")
                 if submitted:
                     # A later durable input means work could be queued or in
                     # flight.  Even a duplicate is ambiguous in this recovery
                     # reader and must not borrow the earlier result.
-                    return False
+                    return None
                 submitted = submitted_turn_id == turn_id
                 continue
             if not submitted:
                 continue
             if event_type == "error":
-                return False
-            if settled:
+                return None
+            if settled_at is not None:
                 # The terminal result must be the final durable status in its
                 # input window; later status is not evidence of an idle turn.
-                return False
+                return None
             if self._is_resumable_turn_success(payload, turn_id, harness=harness):
-                settled = True
+                settled_at = created_at if isinstance(created_at, datetime) else None
                 continue
             if self._is_resumable_turn_failure(payload, turn_id, harness=harness):
-                return False
-        return submitted and settled
+                return None
+        return settled_at if submitted else None
 
     @staticmethod
     def _is_resumable_turn_success(
