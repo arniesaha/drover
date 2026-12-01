@@ -1398,13 +1398,23 @@ def test_failed_owner_launch_remains_fenced_without_a_second_create(tmp_path):
     assert store.owner_runs("drover:owner/goal-native") == []
 
 
-def _mark_owner_auth_failure(runner, collector):
+def _mark_owner_auth_failure(runner, collector, *, http_envelope=False):
     owner_session = runner.registry.get_session(collector.turn_attempts[-1][0])
     assert owner_session is not None
+    response = '{"error":"authentication required"}'
+    if http_envelope:
+        response = (
+            "HTTP/1.0 401 Unauthorized\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: 35\r\n"
+            "Cache-Control: no-store\r\n"
+            "\r\n"
+            '{"error":"authentication required"}'
+        )
     runner.registry.append_event(
         session_id=owner_session.session_id,
         event_type="tool_result",
-        content_preview='{"error":"authentication required"}',
+        content_preview=response,
     )
     runner.registry.update_session_activity(owner_session.session_id, awaiting="input")
     runner.registry.append_event(
@@ -1415,7 +1425,10 @@ def _mark_owner_auth_failure(runner, collector):
     return owner_session.session_id
 
 
-def test_structured_auth_failure_rearms_only_completed_worker_wake_once(tmp_path):
+@pytest.mark.parametrize("http_envelope", [False, True])
+def test_structured_auth_failure_rearms_only_completed_worker_wake_once(
+    tmp_path, http_envelope
+):
     runner, collector, store, run_id, clock = _runner(
         tmp_path, event_kind="worker_started"
     )
@@ -1424,7 +1437,7 @@ def test_structured_auth_failure_rearms_only_completed_worker_wake_once(tmp_path
     # not a reason to spend provider turns forever. A later terminal worker
     # report remains the authoritative successor and can progress normally.
     assert runner.process_once() == 1
-    _mark_owner_auth_failure(runner, collector)
+    _mark_owner_auth_failure(runner, collector, http_envelope=http_envelope)
     clock.advance(5)
     assert runner.process_once() == 0
     start = store.status(run_id)["next_action"]
@@ -1458,7 +1471,9 @@ def test_structured_auth_failure_rearms_only_completed_worker_wake_once(tmp_path
 
     # Only the terminal wake may take the bounded structured-auth recovery.
     for delay in (5, 10, 20):
-        owner_session_id = _mark_owner_auth_failure(runner, collector)
+        owner_session_id = _mark_owner_auth_failure(
+            runner, collector, http_envelope=http_envelope
+        )
         assert runner.registry.completed_turn_kinds([owner_session_id]) == {
             owner_session_id: "finished"
         }

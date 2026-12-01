@@ -3085,8 +3085,9 @@ class HarnessRegistry:
         """Return a bounded structured infrastructure category for one turn.
 
         Only a persisted tool-result category qualifies.  Legacy events may
-        use the exact daemon JSON response as a compatibility shape; prose,
-        assistant output, and arbitrary tool output are never interpreted.
+        use the exact daemon JSON response or complete HTTP authentication
+        response as compatibility shapes; prose, assistant output, and
+        arbitrary tool output are never interpreted.
         """
         with self._connect() as con:
             rows = con.execute(
@@ -3099,6 +3100,7 @@ class HarnessRegistry:
             ).fetchall()
             payloads = self._event_payloads(con, [str(row[0]) for row in rows])
         submitted = False
+        failure_category = None
         for event_id, event_type, preview in rows:
             try:
                 payload = json.loads(payloads.get(str(event_id)) or "{}")
@@ -3116,16 +3118,80 @@ class HarnessRegistry:
             if not submitted or not isinstance(payload, dict):
                 continue
             if payload.get("failure_category") == "authentication_required":
-                return "authentication_required"
-            # Compatibility for already-persisted structured Codex events:
-            # parse only the exact JSON daemon response, never free text.
-            try:
-                legacy = json.loads(str(preview or ""))
-            except (TypeError, ValueError, json.JSONDecodeError):
+                failure_category = "authentication_required"
                 continue
-            if legacy == {"error": "authentication required"}:
-                return "authentication_required"
-        return None
+            if self._legacy_authentication_required_response(preview):
+                failure_category = "authentication_required"
+        return failure_category
+
+    @staticmethod
+    def _legacy_authentication_required_response(preview: Any) -> bool:
+        """Recognize only retained daemon authentication-response wire shapes.
+
+        The bare JSON branch preserves the existing compatibility for older
+        structured events.  The HTTP branch requires a complete 401 JSON
+        response with a verified content length and no trailing response or
+        prose.  It is not a substring or generic error-text parser.
+        """
+        if not isinstance(preview, str) or not preview:
+            return False
+        try:
+            return json.loads(preview) == {"error": "authentication required"}
+        except (TypeError, ValueError, json.JSONDecodeError):
+            pass
+
+        # ``content_preview`` is the retained, terminal-safe projection. It
+        # removes carriage returns and blank lines, including HTTP's header
+        # separator, so this validates its one-line-per-header form rather
+        # than reopening an unbounded raw tool payload.
+        lines = preview.splitlines()
+        if not lines or lines[0] not in {
+            "HTTP/1.0 401 Unauthorized",
+            "HTTP/1.1 401 Unauthorized",
+        }:
+            return False
+        if len(lines) < 3:
+            return False
+        body = lines[-1]
+        headers: dict[str, str] = {}
+        allowed_headers = {
+            "cache-control",
+            "connection",
+            "content-length",
+            "content-type",
+            "date",
+            "expires",
+            "pragma",
+            "server",
+            "vary",
+        }
+        for line in lines[1:-1]:
+            name, separator, value = line.partition(":")
+            name = name.lower()
+            if (
+                not separator
+                or not name
+                or name not in allowed_headers
+                or name in headers
+            ):
+                return False
+            headers[name] = value.strip()
+        if headers.get("content-type") != "application/json":
+            return False
+        length = headers.get("content-length")
+        if length is None or not length.isascii() or not length.isdecimal():
+            return False
+        # The projection strips a single final newline from the body. Accept
+        # only the visible JSON size or that size plus the removed newline.
+        if int(length) not in {
+            len(body.encode("utf-8")),
+            len(body.encode("utf-8")) + 1,
+        }:
+            return False
+        try:
+            return json.loads(body) == {"error": "authentication required"}
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return False
 
     def coordinator_turn_failure_category(self, session_id: str) -> str | None:
         """Return a typed failure for the most recent coordinator turn.

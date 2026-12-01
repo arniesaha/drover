@@ -91,6 +91,90 @@ def test_coordinator_failure_category_requires_the_latest_typed_turn(tmp_path):
     assert registry.coordinator_turn_failure_category("coordinator") is None
 
 
+@pytest.mark.parametrize(
+    "response, expected",
+    [
+        ('{"error": "authentication required"}', True),
+        (
+            "HTTP/1.0 401 Unauthorized\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: 37\r\n"
+            "Cache-Control: no-store\r\n"
+            "\r\n"
+            '{"error": "authentication required"}\n',
+            True,
+        ),
+        (
+            "HTTP/1.0 403 Forbidden\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: 37\r\n"
+            "\r\n"
+            '{"error": "authentication required"}\n',
+            False,
+        ),
+        (
+            "HTTP/1.0 401 Unauthorized\r\n"
+            "Content-Type: text/plain\r\n"
+            "Content-Length: 37\r\n"
+            "\r\n"
+            '{"error": "authentication required"}\n',
+            False,
+        ),
+        (
+            "HTTP/1.0 401 Unauthorized\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: 1\r\n"
+            "\r\n"
+            '{"error": "authentication required"}\n',
+            False,
+        ),
+        (
+            "HTTP/1.0 401 Unauthorized\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: 56\r\n"
+            "\r\n"
+            '{"error": "authentication required", "detail": "extra"}\n',
+            False,
+        ),
+        ("tool failed: authentication required", False),
+    ],
+)
+def test_owner_failure_category_accepts_only_exact_http_auth_response(
+    tmp_path, response, expected
+):
+    registry, _ = _registry(tmp_path)
+    registry.create_session(
+        session_id="owner", host_id="host", harness="codex", command="test"
+    )
+    registry.append_event(
+        session_id="owner",
+        event_id="owner-input",
+        event_type="user_input",
+        payload={"turn_id": "owner-turn"},
+        seq=1,
+    )
+    registry.append_event(
+        session_id="owner",
+        event_id="owner-response",
+        event_type="tool_result",
+        content_preview=response,
+        seq=2,
+    )
+
+    assert registry.owner_turn_failure_category("owner", "owner-turn") == (
+        "authentication_required" if expected else None
+    )
+
+    registry.append_event(
+        session_id="owner",
+        event_id="later-input",
+        event_type="user_input",
+        payload={"turn_id": "later-turn"},
+        seq=3,
+    )
+    assert registry.owner_turn_failure_category("owner", "owner-turn") is None
+
+
 def test_quarantine_protects_previously_acknowledged_events_from_retention(tmp_path):
     registry, _ = _registry(tmp_path)
     registry.create_session(
