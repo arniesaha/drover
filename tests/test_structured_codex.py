@@ -585,7 +585,7 @@ def test_parse_thread_started_sets_native_session_id():
     )
 
 
-def test_bound_work_thread_start_records_only_redacted_child_mcp_receipt():
+def test_bound_work_thread_start_records_only_redacted_child_mcp_receipt(tmp_path):
     secret = "launch-only-bearer-must-not-be-recorded"
     messages: list = []
     driver = CodexDriver(
@@ -593,6 +593,7 @@ def test_bound_work_thread_start_records_only_redacted_child_mcp_receipt():
         None,
         messages.append,
         env={
+            "CODEX_HOME": str(tmp_path),
             "DROVER_WORK_CONTROL_URL": "http://127.0.0.1:28180",
             "DROVER_WORK_RUN_KEY": "a" * 32,
             "DROVER_WORK_GOAL_ID": "github-event-1068-native-acceptance",
