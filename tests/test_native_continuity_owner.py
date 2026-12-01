@@ -1618,6 +1618,163 @@ def test_finished_owner_turn_without_structured_auth_stays_exhausted(tmp_path):
     assert len(collector.turn_attempts) == 3
 
 
+def _dispatch_recovered_worker_successor(runner, collector, clock):
+    assert runner.process_once() == 1
+    for delay in (5, 10, 20):
+        _mark_owner_auth_failure(runner, collector, http_envelope=True)
+        clock.advance(delay)
+        assert runner.process_once() == (1 if delay != 20 else 0)
+    assert runner.process_once() == 1
+    successor = runner.registry.get_session(collector.turn_attempts[-1][0])
+    assert successor is not None
+    return successor
+
+
+def test_routed_owner_displacement_rearms_one_recovered_worker_wake(
+    tmp_path, monkeypatch
+):
+    """A valid routed successor displaced while live gets one fenced continuation."""
+    runner, collector, store, run_id, clock = _runner(
+        tmp_path, event_kind="worker_done"
+    )
+    scope = runner.config.goals[0]
+
+    # First consume the ordinary, strictly structured-auth recovery.  Its
+    # journal must remain intact while the successor's separate continuation
+    # is considered below.
+    successor = _dispatch_recovered_worker_successor(runner, collector, clock)
+    _record_routed_owner_worktree(
+        runner,
+        successor.session_id,
+        repo_root=scope.execution_cwds[successor.host_id],
+    )
+    admitted = runner._link(scope)
+    assert admitted["session_id"] == successor.session_id
+    assert admitted["credential_id"] is not None
+
+    # This is the durable aftermath of the former cwd-only matcher: it revoked
+    # the admitted bearer and advanced the link while the valid routed session
+    # was still live.  The terminal result arrives only afterwards.
+    assert runner.credentials.revoke_owner_credential(
+        admitted["owner_id"], admitted["credential_id"]
+    )
+    displaced = runner._replace_link(scope, admitted)
+    assert displaced["generation"] == admitted["generation"] + 1
+    assert displaced["session_id"] is None
+    assert displaced["credential_id"] is None
+
+    runner.registry.update_session_activity(successor.session_id, awaiting="input")
+    runner.registry.append_event(
+        session_id=successor.session_id,
+        event_type="status",
+        payload={"payload": {"exited": 0, "awaiting": "input"}},
+    )
+    runner.registry.update_session_status(successor.session_id, "completed")
+    clock.advance(11)
+    runner._settle_expired_claims(scope)
+
+    with control_plane_connection(runner.path) as con:
+        con.execute(
+            """UPDATE factory_observer_inbox SET state = 'exhausted', attempts = 3
+            WHERE run_id = ?""",
+            [run_id],
+        )
+        assert con.execute(
+            "SELECT state FROM continuity_owner_recoveries"
+        ).fetchone() == ("recovered",)
+        assert con.execute(
+            "SELECT state FROM continuity_owner_turn_claims"
+        ).fetchone() == ("completed",)
+
+    attempts = len(collector.turn_attempts)
+    # Old source returns zero here because the first recovered journal masks
+    # the later, credential-displaced routed successor.
+    original_fence = runner.continuity.fence_owner
+
+    def fence_then_crash(*args, **kwargs):
+        assert original_fence(*args, **kwargs) is not None
+        raise RuntimeError("injected continuation crash after fence")
+
+    monkeypatch.setattr(runner.continuity, "fence_owner", fence_then_crash)
+    assert runner.process_once() == 0
+    assert len(collector.turn_attempts) == attempts
+    with control_plane_connection(runner.path) as con:
+        assert con.execute(
+            "SELECT state, fenced_at IS NOT NULL FROM continuity_owner_routed_recoveries"
+        ).fetchone() == ("fencing", True)
+
+    monkeypatch.setattr(runner.continuity, "fence_owner", original_fence)
+    assert runner.process_once() == 1
+    assert len(collector.turn_attempts) == attempts + 1
+    assert store.status(run_id)["inbox_counts"] == {"delivered": 1}
+    with control_plane_connection(runner.path) as con:
+        assert con.execute(
+            "SELECT state FROM continuity_owner_recoveries"
+        ).fetchone() == ("recovered",)
+        assert con.execute(
+            "SELECT state FROM continuity_owner_routed_recoveries"
+        ).fetchone() == ("recovered",)
+        assert con.execute(
+            "SELECT count(*) FROM continuity_owner_action_intents WHERE run_id = ?",
+            [run_id],
+        ).fetchone() == (0,)
+
+    # The continuation record is an exact one-time fence. A later sweep must
+    # not create a duplicate owner turn or replay an effect.
+    assert runner.process_once() == 0
+    assert len(collector.turn_attempts) == attempts + 1
+
+
+def test_clean_successor_after_recovery_cannot_use_routed_continuation(tmp_path):
+    """A post-terminal link rotation is ordinary exhausted history, never a retry."""
+    runner, collector, store, run_id, clock = _runner(
+        tmp_path, event_kind="worker_done"
+    )
+    scope = runner.config.goals[0]
+    successor = _dispatch_recovered_worker_successor(runner, collector, clock)
+    _record_routed_owner_worktree(
+        runner,
+        successor.session_id,
+        repo_root=scope.execution_cwds[successor.host_id],
+    )
+
+    # Unlike the routed-identity defect, this successor reaches its terminal
+    # result before the normal link replacement. Make that durable ordering
+    # explicit because the fixture clock is separate from registry wall time.
+    runner.registry.update_session_activity(successor.session_id, awaiting="input")
+    runner.registry.append_event(
+        session_id=successor.session_id,
+        event_type="status",
+        payload={"payload": {"exited": 0, "awaiting": "input"}},
+    )
+    runner.registry.update_session_status(successor.session_id, "completed")
+    terminal = runner.registry.get_session(successor.session_id)
+    assert terminal is not None and terminal.updated_at is not None
+    clock.advance(11)
+    runner._settle_expired_claims(scope)
+    replaced = runner._replace_link(scope, runner._link(scope))
+    with control_plane_connection(runner.path) as con:
+        con.execute(
+            "UPDATE continuity_owner_sessions SET updated_at = ? WHERE goal_id = ?",
+            [terminal.updated_at + timedelta(seconds=1), scope.goal_id],
+        )
+        con.execute(
+            """UPDATE factory_observer_inbox SET state = 'exhausted', attempts = 3
+            WHERE run_id = ?""",
+            [run_id],
+        )
+    assert replaced["session_id"] is None
+
+    attempts = len(collector.turn_attempts)
+    assert runner.process_once() == 0
+    assert len(collector.turn_attempts) == attempts
+    assert store.status(run_id)["inbox_counts"] == {"exhausted": 1}
+    with control_plane_connection(runner.path) as con:
+        assert con.execute(
+            "SELECT count(*) FROM continuity_owner_routed_recoveries"
+        ).fetchone() == (0,)
+
+
 def test_later_structured_auth_wake_rearms_past_finished_brief_wake(tmp_path):
     runner, collector, store, run_id, clock = _runner(
         tmp_path, event_kind="worker_brief_completed"

@@ -60,13 +60,26 @@ NATIVE_OWNER_RECOVERY_DDL = (
     "ALTER TABLE continuity_owner_recoveries ADD COLUMN IF NOT EXISTS fenced_at TIMESTAMPTZ",
 )
 
+# A routed owner can be displaced by a fixed, previously deployed identity
+# matcher after its first recovery. Keep that exceptional second fence in its
+# own immutable journal so the original recovery evidence is never rewritten.
+NATIVE_OWNER_ROUTED_RECOVERY_DDL = (
+    """CREATE TABLE IF NOT EXISTS continuity_owner_routed_recoveries (
+      wake_id TEXT PRIMARY KEY, goal_id TEXT NOT NULL, owner_id TEXT NOT NULL, run_id TEXT NOT NULL, session_id TEXT NOT NULL, client_turn_id TEXT NOT NULL, claim_until TIMESTAMPTZ NOT NULL, generation INTEGER NOT NULL, client_session_id TEXT NOT NULL, owner_epoch BIGINT NOT NULL, executor_id TEXT, executor_until TIMESTAMPTZ, fenced_at TIMESTAMPTZ, state TEXT NOT NULL CHECK (state IN ('fencing', 'recovered')), created_at TIMESTAMPTZ NOT NULL, recovered_at TIMESTAMPTZ
+    )""",
+)
+
 # Additive runner bootstrap for control stores that predate PostgreSQL migration
 # 43. A NULL legacy epoch fails closed in renewal until that claim settles.
 NATIVE_OWNER_CLAIM_EPOCH_DDL = (
     "ALTER TABLE continuity_owner_turn_claims ADD COLUMN IF NOT EXISTS owner_epoch BIGINT",
 )
 
-NATIVE_OWNER_DDL = (*NATIVE_OWNER_BASE_DDL, *NATIVE_OWNER_RECOVERY_DDL)
+NATIVE_OWNER_DDL = (
+    *NATIVE_OWNER_BASE_DDL,
+    *NATIVE_OWNER_RECOVERY_DDL,
+    *NATIVE_OWNER_ROUTED_RECOVERY_DDL,
+)
 
 NATIVE_OWNER_RECEIPT_DDL = (
     """CREATE TABLE IF NOT EXISTS continuity_owner_action_intents (
