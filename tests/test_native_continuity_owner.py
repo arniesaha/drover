@@ -1572,6 +1572,53 @@ def test_routed_native_owner_inventory_keeps_active_claim_and_link(tmp_path):
     )
 
 
+def test_routed_native_owner_holds_fresh_link_until_inventory_arrives(tmp_path):
+    """A just-created isolated owner must not lose its bearer before inventory."""
+    runner, collector, store, run_id, _ = _runner(tmp_path)
+    scope = runner.config.goals[0]
+
+    assert runner.process_once() == 1
+    owner_session = runner.registry.get_session(collector.turn_attempts[-1][0])
+    assert owner_session is not None
+    link = runner._link(scope)
+    owner_token = collector.launches[-1][1]["continuity_owner_bearer"]
+    routed_cwd = f"/workspace/worktrees/{owner_session.session_id}"
+    with control_plane_connection(runner.path) as con:
+        con.execute(
+            "UPDATE harness_sessions SET cwd = ? WHERE session_id = ?",
+            [routed_cwd, owner_session.session_id],
+        )
+
+    # The matching host has accepted the exact linked session, but neither
+    # launch event nor lifecycle inventory has arrived yet.  This is pending
+    # provenance, not evidence that another cwd owns the bearer.
+    assert runner.process_once() == 0
+    retained = runner._link(scope)
+    assert {
+        key: retained[key]
+        for key in ("generation", "session_id", "client_session_id", "credential_id")
+    } == {
+        key: link[key]
+        for key in ("generation", "session_id", "client_session_id", "credential_id")
+    }
+    assert len(collector.launches) == len(collector.turn_attempts) == 1
+    assert store.status(run_id)["owner"]["live"]
+    assert request_authorized(
+        AuthSettings(enabled=True, api_token="", credentials=runner.credentials),
+        {"Authorization": f"Bearer {owner_token}"},
+        method="POST",
+        path="/harness/factory-observer/continuity",
+    )
+
+    _record_routed_owner_inventory(
+        runner,
+        owner_session.session_id,
+        repo_root=scope.execution_cwds[owner_session.host_id],
+    )
+    assert runner.process_once() == 0
+    assert runner._link(scope) == retained
+
+
 def test_routed_native_owner_inventory_cannot_override_present_launch_event(tmp_path):
     runner, collector, _, _, _ = _runner(tmp_path)
     scope = runner.config.goals[0]
