@@ -1425,6 +1425,94 @@ def _mark_owner_auth_failure(runner, collector, *, http_envelope=False):
     return owner_session.session_id
 
 
+def _record_routed_owner_worktree(runner, session_id, *, repo_root):
+    routed_cwd = f"/workspace/worktrees/{session_id}"
+    with control_plane_connection(runner.path) as con:
+        con.execute(
+            "UPDATE harness_sessions SET cwd = ? WHERE session_id = ?",
+            [routed_cwd, session_id],
+        )
+    runner.registry.append_event(
+        session_id=session_id,
+        event_type="session.started",
+        payload={
+            "worktree": {
+                "path": routed_cwd,
+                "branch": f"drover/{session_id}",
+                "repo_root": repo_root,
+            }
+        },
+        seq=0,
+    )
+    return routed_cwd
+
+
+def test_routed_native_owner_worktree_keeps_active_claim_and_link(tmp_path):
+    runner, collector, store, run_id, _ = _runner(tmp_path)
+    scope = runner.config.goals[0]
+
+    assert runner.process_once() == 1
+    owner_session = runner.registry.get_session(collector.turn_attempts[-1][0])
+    assert owner_session is not None
+    link = runner._link(scope)
+    owner_token = collector.launches[-1][1]["continuity_owner_bearer"]
+    _record_routed_owner_worktree(
+        runner,
+        owner_session.session_id,
+        repo_root=scope.execution_cwds[owner_session.host_id],
+    )
+
+    # The runner observes the persisted dedicated worktree before renewing
+    # the admitted owner claim. It must not rotate the launch-only bearer or
+    # replace the live session merely because harnessd isolated its cwd.
+    assert runner.process_once() == 0
+    retained = runner._link(scope)
+    assert {
+        key: retained[key]
+        for key in ("generation", "session_id", "client_session_id", "credential_id")
+    } == {
+        key: link[key]
+        for key in ("generation", "session_id", "client_session_id", "credential_id")
+    }
+    assert len(collector.launches) == len(collector.turn_attempts) == 1
+    assert store.status(run_id)["owner"]["live"]
+    assert request_authorized(
+        AuthSettings(enabled=True, api_token="", credentials=runner.credentials),
+        {"Authorization": f"Bearer {owner_token}"},
+        method="POST",
+        path="/harness/factory-observer/continuity",
+    )
+
+
+def test_routed_native_owner_worktree_rejects_wrong_provenance(tmp_path):
+    runner, collector, _, _, _ = _runner(tmp_path)
+    scope = runner.config.goals[0]
+
+    assert runner.process_once() == 1
+    owner_session = runner.registry.get_session(collector.turn_attempts[-1][0])
+    assert owner_session is not None
+    link = runner._link(scope)
+    owner_token = collector.launches[-1][1]["continuity_owner_bearer"]
+    _record_routed_owner_worktree(
+        runner,
+        owner_session.session_id,
+        repo_root="/workspace/foreign",
+    )
+
+    assert runner.process_once() == 0
+    replaced = runner._link(scope)
+    assert replaced["generation"] == link["generation"] + 1
+    assert replaced["session_id"] is None
+    assert replaced["credential_id"] is None
+    assert len(collector.launches) == len(collector.turn_attempts) == 1
+    assert not request_authorized(
+        AuthSettings(enabled=True, api_token="", credentials=runner.credentials),
+        {"Authorization": f"Bearer {owner_token}"},
+        method="POST",
+        path="/harness/factory-observer/continuity",
+    )
+
+
 @pytest.mark.parametrize("http_envelope", [False, True])
 def test_structured_auth_failure_rearms_only_completed_worker_wake_once(
     tmp_path, http_envelope
