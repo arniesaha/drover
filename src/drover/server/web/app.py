@@ -3281,6 +3281,22 @@ class _MetricsHandler(BaseHTTPRequestHandler):
         # Source events and inbox projections are committed before delivery.
         # Replay also retries a failed kick; existing claims fence duplicates.
         if prepared:
+            terminal_sessions = {
+                record["session_id"]
+                for record in prepared
+                if record["event_type"] == "status"
+            }
+            if terminal_sessions:
+                try:
+                    advance = getattr(
+                        getattr(self.collector, "work_control", None),
+                        "advance_github_terminal_sessions",
+                        None,
+                    )
+                    if callable(advance):
+                        advance(terminal_sessions)
+                except Exception:  # noqa: BLE001 - polling retries committed work
+                    log.exception("post-ingest GitHub completion continuation failed")
             try:
                 worker = getattr(self.collector, "idle_undeclared_worker", None)
                 runner = getattr(worker, "owner_runner", None)

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import math
 import re
 import threading
@@ -12,6 +13,8 @@ from datetime import datetime, timezone
 from .config import load_policy
 from .provider import ItemRef
 from .store import stale_sessionless_intent
+
+log = logging.getLogger(__name__)
 
 SYSTEMIC_COMMENT = (
     "Systemic review: the attempt budget is exhausted. Repeated failures show "
@@ -1857,6 +1860,104 @@ class WorkService:
             if events or row["run_role"] == "verify":
                 return True
         return False
+
+    def advance_github_terminal_sessions(self, session_ids):
+        """Continue exact signed GitHub deliveries after a terminal event commit.
+
+        Harness events are only a prompt to revisit an already-bound delivery.
+        Each candidate must still resolve to its one persisted link, current
+        session, signed exact-profile binding, and terminal coordinator turn.
+        Provider source, head, required checks, verification, close, and the
+        native-owner wake remain owned by :meth:`advance_github_ci`.
+
+        This intentionally holds no service lock while reading a provider. A
+        failed read is observable and leaves the normal signed-delivery retry
+        and optional API poller as recovery paths.
+        """
+        if not isinstance(session_ids, (set, frozenset, list, tuple)):
+            return 0
+        targets = {}
+        for session_id in sorted(
+            {
+                session_id
+                for session_id in session_ids
+                if isinstance(session_id, str) and session_id
+            }
+        ):
+            try:
+                row = self.store.session_link(session_id)
+            except Exception:
+                log.exception(
+                    "completion-triggered GitHub link lookup failed session=%s",
+                    session_id,
+                )
+                continue
+            if row is None or row["run_role"] not in {"work", "verify"}:
+                continue
+            scope = next(
+                (
+                    scope
+                    for scope in self.config.goals
+                    if scope.goal_id == row["goal_id"]
+                ),
+                None,
+            )
+            if scope is None:
+                continue
+            number = row["item_number"]
+            profile = scope.github_acceptance_profiles.get(str(number))
+            if (
+                profile is None
+                or scope.github_event_delivery_profiles.get(str(number))
+                != profile.revision
+                or not self._github_event_delivery(scope, number, row["run_key"])
+            ):
+                continue
+            session = self.harness.resolve(row["run_key"])
+            terminal_done = getattr(self.harness, "terminal_work_done", None)
+            if (
+                session is None
+                or session.session_id != session_id
+                or not callable(terminal_done)
+                or terminal_done(row["run_key"]) is not True
+            ):
+                continue
+            targets[(scope.goal_id, number)] = (scope, profile)
+
+        advanced = 0
+        for (goal_id, number), (scope, profile) in targets.items():
+            try:
+                provider, _, ref, item = self.item(goal_id, number)
+                source = self._verification_criteria(provider, ref, item)
+                if (
+                    source.get("repo") != scope.repo
+                    or source.get("pull") != profile.pull_number
+                    or source.get("profile") != profile.revision
+                    or not isinstance(source.get("head"), str)
+                    or not re.fullmatch(r"[0-9a-fA-F]{7,64}", source["head"])
+                ):
+                    continue
+                self.advance_github_ci(
+                    scope.repo,
+                    profile.pull_number,
+                    source["head"],
+                    goal_id=goal_id,
+                    item_number=number,
+                )
+                advanced += 1
+            except (KeyError, PermissionError, ValueError, WorkDenied):
+                # Changed source, criteria, profile, or authority never turns
+                # a terminal event into a continuation.
+                continue
+            except Exception:
+                # Ingest is already committed. Keep the retryable delivery
+                # state intact and let replay or the API poller retry safely.
+                log.exception(
+                    "completion-triggered GitHub continuation failed goal=%s item=%s",
+                    goal_id,
+                    number,
+                )
+        return advanced
 
     def advance_github_ci(
         self, repo, pull_number, head, *, goal_id=None, item_number=None

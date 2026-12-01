@@ -14,6 +14,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -639,6 +640,256 @@ def _install_github_recovery_profile(service, bridge, provider):
         "repo": scope.repo,
     }
     return scope
+
+
+def _ingest_harness_events(service, registry, events):
+    """Exercise the committed central event route without starting pollers."""
+    from drover.server.web.app import _MetricsHandler
+
+    responses = []
+    handler = SimpleNamespace(
+        headers={},
+        auth=SimpleNamespace(enabled=False),
+        collector=service.harness.collector,
+        _read_json=lambda: {"events": events},
+        _harness_registry=lambda: registry,
+        _send=lambda status, _content_type, body: responses.append(
+            (status, json.loads(body))
+        ),
+    )
+    _MetricsHandler._ingest_harness_events(handler)
+    return responses
+
+
+def _terminal_events(session_id, turn_id, *, prefix):
+    return [
+        {
+            "event_id": prefix + "-input",
+            "session_id": session_id,
+            "seq": 1,
+            "type": "user_input",
+            "turn_id": turn_id,
+            "payload": {"turn_id": turn_id},
+        },
+        {
+            "event_id": prefix + "-done",
+            "session_id": session_id,
+            "seq": 2,
+            "type": "assistant_output",
+            "text": "Drover-State: done sha=" + "a" * 40,
+            "payload": {},
+        },
+        {
+            "event_id": prefix + "-exit",
+            "session_id": session_id,
+            "seq": 3,
+            "type": "status",
+            "turn_id": turn_id,
+            "payload": {"exited": 0, "awaiting": "input"},
+        },
+    ]
+
+
+def test_committed_terminal_events_continue_exact_github_pair_without_poller(
+    launch_path, monkeypatch
+):
+    """The signed event route advances work then verifier after ingest commit."""
+    service, bridge, registry, provider, harnessd = launch_path
+    scope = _install_github_recovery_profile(service, bridge, provider)
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+    monkeypatch.setattr(
+        provider,
+        "exact_head_check_state",
+        lambda _head, _branch: "green",
+        raising=False,
+    )
+    source = provider.acceptance_source(None)
+    monkeypatch.setattr(
+        provider,
+        "acceptance_facts",
+        lambda _ref, evidence: {
+            **source,
+            "evidence": evidence,
+            "required_checks": [{"name": "required", "app": 42}],
+        },
+        raising=False,
+    )
+    closed = []
+    monkeypatch.setattr(
+        provider, "close", lambda ref: closed.append(ref), raising=False
+    )
+
+    work = service.launch(
+        "launch",
+        866,
+        "completion-triggered-work",
+        5,
+        actor=WorkActor("control:queue-execution", "nix"),
+    )
+    work_session = registry.get_session(work["session_id"])
+    assert work_session is not None
+    host = WorkActor("credential:host", "worker", host_id=work_session.host_id)
+    assert service.update("launch", 866, work["run_key"], "complete", actor=host) == {
+        "outcome": "deferred"
+    }
+
+    work_events = _terminal_events(
+        work_session.session_id,
+        work_coordinator_turn_id("work-" + work["run_key"]),
+        prefix="completion-triggered-work",
+    )
+    assert _ingest_harness_events(service, registry, work_events) == [
+        (200, {"ingested": 3})
+    ]
+    links = service.store.links(goal_id="launch", number=866)
+    assert [row["run_role"] for row in links] == ["work", "verify"]
+    verify = links[-1]
+    assert len(harnessd.requests) == 2
+
+    # Replaying the committed terminal batch is a retry prompt only; the
+    # existing continuation fences prevent another verifier launch.
+    assert _ingest_harness_events(service, registry, work_events) == [
+        (200, {"ingested": 0})
+    ]
+    assert len(harnessd.requests) == 2
+
+    verify_session = registry.get_session(verify["session_id"])
+    assert verify_session is not None
+    verify_host = WorkActor("credential:host", "worker", host_id=verify_session.host_id)
+    assert service.update(
+        "launch",
+        866,
+        verify["run_key"],
+        "verified",
+        actor=verify_host,
+        evidence_key="check-run:7",
+    ) == {"outcome": "deferred"}
+    assert _ingest_harness_events(
+        service,
+        registry,
+        _terminal_events(
+            verify_session.session_id,
+            work_coordinator_turn_id("work-" + verify["run_key"]),
+            prefix="completion-triggered-verify",
+        ),
+    ) == [(200, {"ingested": 3})]
+    assert len(closed) == 1
+    verified = service.store.events(identity(verify["run_key"], "verified", None))
+    assert [event["event_kind"] for event in verified] == ["intent", "outcome"]
+    run = FactoryObserverContinuity(service.store.path).status(
+        "work-" + work["run_key"]
+    )
+    assert "github_acceptance_verified" in [
+        event["report"]["kind"] for event in run["events"]
+    ]
+    assert scope.github_provider_ingestion_profiles == {}
+
+
+def test_terminal_event_bridge_refuses_unbound_or_stale_sessions(
+    launch_path, monkeypatch
+):
+    """Neither an unrelated session nor a stale provider source gets a wake."""
+    service, bridge, registry, provider, harnessd = launch_path
+    scope = _install_github_recovery_profile(service, bridge, provider)
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+    monkeypatch.setattr(
+        provider,
+        "exact_head_check_state",
+        lambda _head, _branch: "failed",
+        raising=False,
+    )
+    work = service.launch(
+        "launch",
+        866,
+        "completion-triggered-stale",
+        5,
+        actor=WorkActor("control:queue-execution", "nix"),
+    )
+    session = registry.get_session(work["session_id"])
+    assert session is not None
+    host = WorkActor("credential:host", "worker", host_id=session.host_id)
+    assert service.update("launch", 866, work["run_key"], "complete", actor=host) == {
+        "outcome": "deferred"
+    }
+
+    assert _ingest_harness_events(
+        service,
+        registry,
+        _terminal_events(
+            session.session_id,
+            work_coordinator_turn_id("work-" + work["run_key"]),
+            prefix="completion-triggered-stale",
+        ),
+    ) == [(200, {"ingested": 3})]
+    assert [row["run_role"] for row in service.store.links()] == ["work"]
+
+    unrelated = registry.create_session(
+        session_id="completion-triggered-unbound",
+        host_id=session.host_id,
+        harness="codex",
+        command="codex",
+        status="running",
+        cwd="/repo/drover",
+        mode="structured",
+    )
+    assert _ingest_harness_events(
+        service,
+        registry,
+        _terminal_events(unrelated.session_id, "unbound-turn", prefix="unbound"),
+    ) == [(200, {"ingested": 3})]
+    assert len(harnessd.requests) == 1
+    assert scope.github_provider_ingestion_profiles == {}
+
+
+def test_terminal_event_bridge_replays_after_a_provider_failure(
+    launch_path, monkeypatch
+):
+    """A committed replay retries a failed provider read without a poller."""
+    service, bridge, registry, provider, harnessd = launch_path
+    _install_github_recovery_profile(service, bridge, provider)
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+    monkeypatch.setattr(
+        provider,
+        "exact_head_check_state",
+        lambda _head, _branch: "green",
+        raising=False,
+    )
+    source = provider.acceptance_source(None)
+    failed = [True]
+
+    def read_source(_ref):
+        if failed[0]:
+            raise RuntimeError("synthetic provider interruption")
+        return source
+
+    monkeypatch.setattr(provider, "acceptance_source", read_source)
+    work = service.launch(
+        "launch",
+        866,
+        "completion-triggered-retry",
+        5,
+        actor=WorkActor("control:queue-execution", "nix"),
+    )
+    session = registry.get_session(work["session_id"])
+    assert session is not None
+    assert service.update(
+        "launch",
+        866,
+        work["run_key"],
+        "complete",
+        actor=WorkActor("credential:host", "worker", host_id=session.host_id),
+    ) == {"outcome": "deferred"}
+    events = _terminal_events(
+        session.session_id,
+        work_coordinator_turn_id("work-" + work["run_key"]),
+        prefix="completion-triggered-retry",
+    )
+
+    assert _ingest_harness_events(service, registry, events) == [(200, {"ingested": 3})]
+    assert len(harnessd.requests) == 1
+    failed[0] = False
+    assert _ingest_harness_events(service, registry, events) == [(200, {"ingested": 0})]
+    assert [row["run_role"] for row in service.store.links()] == ["work", "verify"]
 
 
 def test_github_deferred_completion_accepts_bound_terminal_report_before_owner_ack(

@@ -89,6 +89,24 @@ A repository-hooks API result does not establish whether an installed GitHub
 App has its own subscription, and a token credential cannot be used as a
 webhook HMAC secret.
 
+### Committed worker completion signal
+
+For an installed exact `github_event_delivery_profiles` mapping, central
+`POST /harness/events` also makes a bounded post-commit continuation attempt
+when a `status` event settles the persisted work or verifier session. This is
+not GitHub source push ingress: the event is accepted through the existing
+authenticated harness route, is matched only to its durable execution link,
+and must still pass the signed profile and exact terminal-turn checks. The
+service then rereads the current GitHub source, exact head, and required checks
+through `advance_github_ci`; the event payload supplies none of those facts.
+
+Duplicate or out-of-order harness delivery is only an idempotent retry prompt.
+If the provider or control store is unavailable after the event commit, the
+committed event remains durable and the next replay or the opt-in GitHub API
+poller can retry the normal continuation. A successful completion signal may
+schedule a verifier or process a verifier report; it is neither a GitHub
+webhook, behavioral acceptance, a provider close, nor a native-owner ACK.
+
 ## Read-only preflight
 
 Run these before asking for any deployment change; they reveal neither token
