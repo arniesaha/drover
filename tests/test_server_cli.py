@@ -688,6 +688,37 @@ def test_harnessd_bootstrap_skips_lakehouse_schema_and_views(monkeypatch, tmp_pa
     assert calls == [loaded.duckdb_path]
 
 
+def test_harnessd_bootstrap_recovers_control_plane_checkpoint_before_schema(
+    monkeypatch, tmp_path
+):
+    cfg = _make_config(tmp_path)
+    loaded = server_main.load_config(cfg)
+    calls = []
+
+    monkeypatch.setattr(
+        harness_cli,
+        "startup_control_plane_checkpoint",
+        lambda path: calls.append(("checkpoint", path)) or True,
+    )
+    monkeypatch.setattr(
+        harness_cli,
+        "bootstrap_control_plane_store",
+        lambda path: calls.append(("bootstrap", path)),
+    )
+    monkeypatch.setattr(
+        harness_cli,
+        "pin_control_plane_connection",
+        lambda path, *, enabled: calls.append(("pin", path, enabled)) or True,
+    )
+
+    assert _bootstrap_harnessd_schema(loaded) is True
+    assert calls == [
+        ("checkpoint", loaded.duckdb_path),
+        ("bootstrap", loaded.duckdb_path),
+        ("pin", loaded.duckdb_path, False),
+    ]
+
+
 def test_cli_status_shows_config_and_counts(tmp_path):
     runner = CliRunner()
     cfg = _make_config(tmp_path)
