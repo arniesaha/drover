@@ -186,8 +186,18 @@ class NativeOwnerRunner:
                     return host
         return None
 
-    def _matches_native_owner_session(self, scope, link: dict, session) -> bool:
-        """Require the durable link to resolve only its dedicated owner session."""
+    def _native_owner_session_provenance(
+        self, scope, link: dict, session
+    ) -> bool | None:
+        """Return whether immutable provenance proves this dedicated session.
+
+        ``None`` is deliberately distinct from a mismatch.  A newly created
+        isolated worktree can appear in the shared session registry before its
+        launch event or lifecycle inventory arrives.  Rotating its launch-only
+        credential in that interval strands a live owner turn; accepting it
+        would instead infer authority from a cwd.  Callers must hold it until
+        an authoritative record appears.
+        """
         expected_cwd = scope.execution_cwds.get(session.host_id)
         if expected_cwd is None:
             return False
@@ -236,11 +246,26 @@ class NativeOwnerRunner:
             session_id=session.session_id,
             path=session.cwd,
         )
-        return inventory is not None and (
+        if inventory is None:
+            # A row for this host/path under another session is affirmative
+            # contradictory provenance, not a delayed report for this owner.
+            if (
+                self.registry.session_worktree_provenance_at_path(
+                    host_id=session.host_id, path=session.cwd
+                )
+                is not None
+            ):
+                return False
+            return None
+        return (
             inventory["ownership"] == "owned"
             and inventory["repo"] == f"{expected_cwd}/.git"
             and inventory["branch"] == f"refs/heads/drover/{session.session_id}"
         )
+
+    def _matches_native_owner_session(self, scope, link: dict, session) -> bool:
+        """Require the durable link to resolve only its dedicated owner session."""
+        return self._native_owner_session_provenance(scope, link, session) is True
 
     def _session(self, scope, *, launch=True) -> str | None:
         link = self._link(scope)
@@ -251,9 +276,18 @@ class NativeOwnerRunner:
         )
         if session is None:
             session = self.registry.session_by_client_id(link["client_session_id"])
-        if session is not None and not self._matches_native_owner_session(
-            scope, link, session
-        ):
+        provenance = (
+            self._native_owner_session_provenance(scope, link, session)
+            if session is not None
+            else None
+        )
+        if session is not None and provenance is None and link.get("credential_id"):
+            # The authenticated host has created this exact linked session,
+            # but its isolated worktree has not reached either durable
+            # provenance source.  Do not revoke the bearer or replace the link
+            # until a record proves or disproves the routed cwd.
+            return None
+        if session is not None and provenance is not True:
             if link.get(
                 "credential_id"
             ) and not self.credentials.revoke_owner_credential(

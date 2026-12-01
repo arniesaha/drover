@@ -933,6 +933,40 @@ class HarnessRegistry:
         )
         return {field: rows[0][field] for field in fields}
 
+    def session_worktree_provenance_at_path(
+        self, *, host_id: str, path: str
+    ) -> dict[str, Any] | None:
+        """Return the one host-reported worktree record for a path, if any.
+
+        The path is the table's host-local key.  Callers use this only to
+        distinguish an absent observation from a record bound to another
+        session; they must validate every returned field before accepting it.
+        """
+        try:
+            with self._connect() as con:
+                rows = _rows(
+                    con,
+                    """SELECT host_id, path, session_id, repo, branch, ownership,
+                              observed_at
+                         FROM session_worktrees
+                        WHERE host_id = ? AND path = ?""",
+                    [host_id, path],
+                )
+        except Exception:  # unavailable inventory is never provenance
+            return None
+        if len(rows) != 1:
+            return None
+        fields = (
+            "host_id",
+            "path",
+            "session_id",
+            "repo",
+            "branch",
+            "ownership",
+            "observed_at",
+        )
+        return {field: rows[0][field] for field in fields}
+
     def sessions_launched_from(
         self, session_ids: list[str], *, limit: int
     ) -> list[HarnessSession]:
