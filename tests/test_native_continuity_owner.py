@@ -1946,6 +1946,108 @@ def test_routed_owner_displacement_rearms_one_recovered_worker_wake(
     assert len(collector.turn_attempts) == attempts + 1
 
 
+def test_second_routed_owner_displacement_rearms_once_without_rewriting_first(
+    tmp_path, monkeypatch
+):
+    """One later proven displacement gets its own bounded journal fence."""
+    runner, collector, store, run_id, clock = _runner(
+        tmp_path, event_kind="worker_done"
+    )
+    scope = runner.config.goals[0]
+
+    first = _dispatch_recovered_worker_successor(runner, collector, clock)
+    _record_routed_owner_worktree(
+        runner,
+        first.session_id,
+        repo_root=scope.execution_cwds[first.host_id],
+    )
+    first_link = runner._link(scope)
+    assert runner.credentials.revoke_owner_credential(
+        first_link["owner_id"], first_link["credential_id"]
+    )
+    runner._replace_link(scope, first_link)
+    first_turn = collector.turn_attempts[-1][1]["client_turn_id"]
+    runner.registry.update_session_activity(first.session_id, awaiting="input")
+    runner.registry.append_event(
+        session_id=first.session_id,
+        event_type="status",
+        payload={"payload": {"turn_id": first_turn, "exited": 0, "awaiting": "input"}},
+    )
+    clock.advance(11)
+    runner._settle_expired_claims(scope)
+    with control_plane_connection(runner.path) as con:
+        con.execute(
+            """UPDATE factory_observer_inbox SET state = 'exhausted', attempts = 3
+            WHERE run_id = ?""",
+            [run_id],
+        )
+
+    assert runner.process_once() == 1
+    with control_plane_connection(runner.path) as con:
+        original_routed = con.execute("""SELECT session_id, client_turn_id, state
+            FROM continuity_owner_routed_recoveries""").fetchone()
+    assert original_routed is not None and original_routed[-1] == "recovered"
+
+    second = runner.registry.get_session(collector.turn_attempts[-1][0])
+    assert second is not None
+    _record_routed_owner_worktree(
+        runner,
+        second.session_id,
+        repo_root=scope.execution_cwds[second.host_id],
+    )
+    second_link = runner._link(scope)
+    assert runner.credentials.revoke_owner_credential(
+        second_link["owner_id"], second_link["credential_id"]
+    )
+    runner._replace_link(scope, second_link)
+    second_turn = collector.turn_attempts[-1][1]["client_turn_id"]
+    runner.registry.update_session_activity(second.session_id, awaiting="input")
+    runner.registry.append_event(
+        session_id=second.session_id,
+        event_type="status",
+        payload={"payload": {"turn_id": second_turn, "exited": 0, "awaiting": "input"}},
+    )
+    clock.advance(11)
+    runner._settle_expired_claims(scope)
+    with control_plane_connection(runner.path) as con:
+        con.execute(
+            """UPDATE factory_observer_inbox SET state = 'exhausted', attempts = 3
+            WHERE run_id = ?""",
+            [run_id],
+        )
+
+    attempts = len(collector.turn_attempts)
+    original_fence = runner.continuity.fence_owner
+
+    def fence_then_crash(*args, **kwargs):
+        assert original_fence(*args, **kwargs) is not None
+        raise RuntimeError("injected successor continuation crash after fence")
+
+    monkeypatch.setattr(runner.continuity, "fence_owner", fence_then_crash)
+    assert runner.process_once() == 0
+    with control_plane_connection(runner.path) as con:
+        states = con.execute(
+            "SELECT state FROM continuity_owner_routed_recoveries ORDER BY created_at"
+        ).fetchall()
+    assert states == [("recovered",), ("fencing",)]
+
+    monkeypatch.setattr(runner.continuity, "fence_owner", original_fence)
+    assert runner.process_once() == 1
+    assert len(collector.turn_attempts) == attempts + 1
+    assert store.status(run_id)["inbox_counts"] == {"delivered": 1}
+    with control_plane_connection(runner.path) as con:
+        journals = con.execute("""SELECT session_id, client_turn_id, state
+            FROM continuity_owner_routed_recoveries ORDER BY created_at""").fetchall()
+        assert con.execute(
+            "SELECT count(*) FROM continuity_owner_action_intents WHERE run_id = ?",
+            [run_id],
+        ).fetchone() == (0,)
+    assert journals[0] == original_routed
+    assert journals[1][-1] == "recovered"
+    assert runner.process_once() == 0
+    assert len(collector.turn_attempts) == attempts + 1
+
+
 def test_resumable_completion_before_displacement_cannot_use_routed_continuation(
     tmp_path,
 ):
