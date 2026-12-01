@@ -651,14 +651,24 @@ class HarnessBridge:
         if session is None or session.handoff_mode != "work_coordinator":
             return False
         expected_turn_id = work_coordinator_turn_id("work-" + run_key)
+        turn_id = expected_turn_id
         if session.status == "completed":
             turn_finished = self.registry.has_successfully_completed_turn(
-                session.session_id, expected_turn_id
+                session.session_id, turn_id
             )
         elif session.status == "running" and session.effective_awaiting == "input":
             turn_finished = self.registry.has_successfully_completed_turn(
-                session.session_id, expected_turn_id
+                session.session_id, turn_id
             )
+            if not turn_finished and getattr(session, "mode", None) == "structured":
+                current_turn = (
+                    self.registry.current_successfully_completed_resumable_turn_id(
+                        session.session_id, harness=session.harness
+                    )
+                )
+                if current_turn is not None:
+                    turn_id = current_turn
+                    turn_finished = True
         else:
             turn_finished = False
         if not turn_finished:
@@ -674,9 +684,7 @@ class HarnessBridge:
         if status.get("session_id") != session.session_id:
             return False
         return (
-            self.registry.current_declared_state_for_turn(
-                session.session_id, expected_turn_id
-            )
+            self.registry.current_declared_state_for_turn(session.session_id, turn_id)
             == "done"
         )
 

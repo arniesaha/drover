@@ -718,6 +718,189 @@ def test_github_deferred_completion_accepts_bound_terminal_report_before_owner_a
     assert harnessd.requests[-1]["parent_session_id"] == session.session_id
 
 
+def test_github_deferred_completion_accepts_current_resumed_bound_turn(
+    launch_path, monkeypatch
+):
+    """A signed work session may complete on its current resumed turn."""
+    service, _bridge, registry, provider, harnessd = launch_path
+    _install_github_recovery_profile(service, _bridge, provider)
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+    monkeypatch.setattr(
+        provider,
+        "exact_head_check_state",
+        lambda _head, _branch: "green",
+        raising=False,
+    )
+    work = service.launch(
+        "launch",
+        866,
+        "resumed-bound-terminal-work",
+        5,
+        actor=WorkActor("control:queue-execution", "nix"),
+    )
+    session = registry.get_session(work["session_id"])
+    assert session is not None
+    initial_turn = work_coordinator_turn_id("work-" + work["run_key"])
+    resumed_turn = "resumed-bound-turn"
+    assert (
+        registry.ingest_structured_events(
+            [
+                {
+                    "event_id": "resumed-initial-input",
+                    "session_id": session.session_id,
+                    "event_type": "user_input",
+                    "payload": {"turn_id": initial_turn},
+                    "seq": 1,
+                },
+                {
+                    "event_id": "resumed-current-input",
+                    "session_id": session.session_id,
+                    "event_type": "user_input",
+                    "payload": {"turn_id": resumed_turn},
+                    "seq": 2,
+                },
+                {
+                    "event_id": "resumed-current-done",
+                    "session_id": session.session_id,
+                    "event_type": "assistant_output",
+                    "payload": {"text": "Drover-State: done sha=" + "a" * 40},
+                    "seq": 3,
+                },
+                {
+                    "event_id": "resumed-current-exit",
+                    "session_id": session.session_id,
+                    "event_type": "status",
+                    "payload": {
+                        "turn_id": resumed_turn,
+                        "payload": {"exited": 0},
+                    },
+                    "seq": 4,
+                },
+            ]
+        )
+        == 4
+    )
+    registry.update_session_activity(session.session_id, awaiting="input")
+
+    assert not registry.has_successfully_completed_turn(
+        session.session_id, initial_turn
+    )
+    with monkeypatch.context() as mismatch:
+        mismatch.setattr(
+            FactoryObserverContinuity,
+            "status",
+            lambda *_: {"session_id": "other-bound-session"},
+        )
+        with pytest.raises(WorkDenied, match="bound work continuity is unavailable"):
+            _bridge.terminal_work_done(work["run_key"])
+    assert _bridge.terminal_work_done(work["run_key"]) is True
+    assert service.update(
+        "launch",
+        866,
+        work["run_key"],
+        "complete",
+        actor=WorkActor("credential:host", "worker", host_id=session.host_id),
+    ) == {"outcome": "deferred"}
+
+    original_event = service.store.event
+
+    def interrupted_outcome(*args, **kwargs):
+        if args[3:5] == ("outcome", "complete"):
+            raise RuntimeError("interrupted after verifier launch")
+        return original_event(*args, **kwargs)
+
+    # A process interruption after the verifier's durable create but before
+    # the parent outcome must replay the same verification link, not lose the
+    # resumed completion or create a second verifier.
+    monkeypatch.setattr(service.store, "event", interrupted_outcome)
+    with pytest.raises(RuntimeError, match="interrupted after verifier launch"):
+        service.advance_deferred_completion("launch", 866)
+    assert len(harnessd.requests) == 2
+    monkeypatch.setattr(service.store, "event", original_event)
+
+    verification = service.advance_deferred_completion("launch", 866)
+
+    assert verification is not None
+    assert verification["run_role"] == "verify"
+    assert len(harnessd.requests) == 2
+    assert harnessd.requests[-1]["parent_session_id"] == session.session_id
+    # A duplicate reconciliation observes the retained outcome; it neither
+    # creates another verifier nor needs a native-owner acknowledgement.
+    assert service.advance_deferred_completion("launch", 866) is None
+    assert len(harnessd.requests) == 2
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        [
+            ("assistant_output", {"text": "Drover-State: blocked reason=owner"}),
+            ("status", {"turn_id": "resumed-turn", "payload": {"exited": 0}}),
+        ],
+        [
+            ("status", {"turn_id": "resumed-turn", "payload": {"exited": 1}}),
+        ],
+        [
+            ("user_input", {"turn_id": "later-active-turn"}),
+        ],
+    ],
+)
+def test_github_deferred_completion_refuses_unsafe_resumed_bound_turn(
+    launch_path, monkeypatch, tail
+):
+    """A resumed session cannot borrow its prior done across unsafe state."""
+    service, bridge, registry, provider, harnessd = launch_path
+    _install_github_recovery_profile(service, bridge, provider)
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+    monkeypatch.setattr(
+        provider,
+        "exact_head_check_state",
+        lambda _head, _branch: "green",
+        raising=False,
+    )
+    work = service.launch(
+        "launch",
+        866,
+        "unsafe-resumed-bound-" + str(len(tail)),
+        5,
+        actor=WorkActor("control:queue-execution", "nix"),
+    )
+    session = registry.get_session(work["session_id"])
+    assert session is not None
+    initial_turn = work_coordinator_turn_id("work-" + work["run_key"])
+    events = [
+        ("user_input", {"turn_id": initial_turn}),
+        ("user_input", {"turn_id": "resumed-turn"}),
+        ("assistant_output", {"text": "Drover-State: done sha=" + "a" * 40}),
+        ("status", {"turn_id": "resumed-turn", "payload": {"exited": 0}}),
+        *tail,
+    ]
+    assert registry.ingest_structured_events(
+        [
+            {
+                "event_id": f"unsafe-resumed-{index}",
+                "session_id": session.session_id,
+                "event_type": event_type,
+                "payload": payload,
+                "seq": index,
+            }
+            for index, (event_type, payload) in enumerate(events, start=1)
+        ]
+    ) == len(events)
+    registry.update_session_activity(session.session_id, awaiting="input")
+    assert service.update(
+        "launch",
+        866,
+        work["run_key"],
+        "complete",
+        actor=WorkActor("credential:host", "worker", host_id=session.host_id),
+    ) == {"outcome": "deferred"}
+
+    assert bridge.terminal_work_done(work["run_key"]) is False
+    assert service.advance_deferred_completion("launch", 866) is None
+    assert len(harnessd.requests) == 1
+
+
 @pytest.mark.parametrize(
     "state_line",
     [
