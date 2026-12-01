@@ -416,7 +416,10 @@ def test_initial_turn_argv_is_otherwise_unchanged_for_an_ordinary_prompt():
     ]
 
 
-def test_work_coordinator_mcp_uses_bound_stdio_bridge_without_listener():
+def test_work_coordinator_mcp_uses_session_scoped_profile_without_listener(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     env = {
         "DROVER_WORK_CONTROL_URL": "http://127.0.0.1:28180",
         "DROVER_WORK_RUN_KEY": "a" * 32,
@@ -428,17 +431,72 @@ def test_work_coordinator_mcp_uses_bound_stdio_bridge_without_listener():
 
     argv = driver._argv_for("complete the bound work")
 
-    assert argv[:7] == [
-        "codex",
-        "-c",
-        f"mcp_servers.drover.command={json.dumps(sys.executable)}",
-        "-c",
-        'mcp_servers.drover.args=["-m", "drover.server.work_queue.worker_mcp"]',
-        "-c",
-        'mcp_servers.drover.env_vars=["DROVER_WORK_CONTROL_URL", "DROVER_MCP_TOKEN", "DROVER_WORK_RUN_KEY", "DROVER_WORK_GOAL_ID", "DROVER_WORK_ITEM_NUMBER", "PYTHONPATH"]',
-    ]
+    assert argv[:3] == ["codex", "-p", argv[2]]
+    profile = tmp_path / f"{argv[2]}.config.toml"
+    assert profile.read_text() == (
+        "[mcp_servers.drover]\n"
+        f"command = {json.dumps(sys.executable)}\n"
+        'args = ["-m", "drover.server.work_queue.worker_mcp"]\n'
+        'env_vars = ["DROVER_WORK_CONTROL_URL", "DROVER_MCP_TOKEN", "DROVER_WORK_RUN_KEY", "DROVER_WORK_GOAL_ID", "DROVER_WORK_ITEM_NUMBER", "PYTHONPATH"]\n'
+    )
     assert "launch-only-bearer" not in " ".join(argv)
     assert argv[-2:] == ["--", "complete the bound work"]
+    driver.close()
+    assert not profile.exists()
+
+
+def test_work_coordinator_resume_reuses_the_same_scoped_profile(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    env = {
+        "DROVER_WORK_CONTROL_URL": "http://127.0.0.1:28180",
+        "DROVER_WORK_RUN_KEY": "a" * 32,
+        "DROVER_WORK_GOAL_ID": "native-canary-924-848",
+        "DROVER_WORK_ITEM_NUMBER": "41",
+        "DROVER_MCP_TOKEN": "launch-only-bearer",
+    }
+    initial = CodexDriver(["codex"], None, lambda _message: None, env=env)
+    resumed = CodexDriver(
+        ["codex"],
+        None,
+        lambda _message: None,
+        native_session_id="same-native-thread",
+        env=env,
+    )
+
+    first = initial._argv_for("initial")
+    follow_up = resumed._argv_for("resume")
+
+    assert first[:3] == ["codex", "-p", first[2]]
+    assert follow_up[:6] == [
+        "codex",
+        "-p",
+        first[2],
+        "exec",
+        "resume",
+        "same-native-thread",
+    ]
+    assert "launch-only-bearer" not in " ".join(follow_up)
+    initial.close()
+    resumed.close()
+
+
+def test_work_coordinator_profile_collision_fails_closed(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    env = {
+        "DROVER_WORK_CONTROL_URL": "http://127.0.0.1:28180",
+        "DROVER_WORK_RUN_KEY": "a" * 32,
+        "DROVER_WORK_GOAL_ID": "native-canary-924-848",
+        "DROVER_WORK_ITEM_NUMBER": "41",
+        "DROVER_MCP_TOKEN": "launch-only-bearer",
+    }
+    first = CodexDriver(["codex"], None, lambda _message: None, env=env)
+    profile = tmp_path / f"{first._argv_for('work')[2]}.config.toml"
+    profile.write_text('[mcp_servers.drover]\ncommand = "unexpected"\n')
+
+    with pytest.raises(RuntimeError, match="profile does not match run"):
+        CodexDriver(["codex"], None, lambda _message: None, env=env)
+
+    first.close()
 
 
 @pytest.mark.parametrize(
