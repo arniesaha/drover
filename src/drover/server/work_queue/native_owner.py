@@ -840,6 +840,8 @@ class NativeOwnerRunner:
         """
         if self._rearm_routed_owner_displacement(scope, run_id):
             return True
+        if self._rearm_routed_owner_successor_displacement(scope, run_id):
+            return True
 
         owner_id = self._owner(scope)
         assert owner_id is not None
@@ -1182,6 +1184,400 @@ class NativeOwnerRunner:
             else terminal_at.replace(tzinfo=timezone.utc)
         )
         return link_updated_at < terminal_at
+
+    @staticmethod
+    def _routed_successor_recovery_id(wake_id: str) -> str:
+        """Keep the one post-routed continuation distinct from its source wake."""
+        return (
+            "routed-successor-"
+            + sha256(f"native-owner-routed-successor:{wake_id}".encode()).hexdigest()
+        )
+
+    def _routed_owner_successor_displacement_is_authoritative(
+        self, scope, candidate: dict, link: dict
+    ) -> bool:
+        """Recognize only the next proven displacement after a routed recovery."""
+        try:
+            generation = int(link["generation"])
+            prior_generation = int(candidate["continuation_generation"])
+            owner_epoch = int(candidate["owner_epoch"])
+            prior_owner_epoch = int(candidate["continuation_owner_epoch"])
+        except (KeyError, TypeError, ValueError):
+            return False
+        if (
+            generation <= prior_generation
+            or owner_epoch <= prior_owner_epoch
+            or link.get("session_id") is not None
+            or link.get("credential_id") is not None
+            or link.get("client_session_id")
+            != self._client_session_id(scope.goal_id, link["owner_id"], generation)
+            or not isinstance(candidate.get("continuation_recovered_at"), datetime)
+            or not isinstance(candidate.get("claim_updated_at"), datetime)
+            or candidate["claim_updated_at"] < candidate["continuation_recovered_at"]
+        ):
+            return False
+        if any(
+            credential.scope == "owner"
+            and credential.owner_id == link["owner_id"]
+            and credential.is_active
+            for credential in self.credentials.list_all()
+        ):
+            return False
+        session = self.registry.get_session(candidate["session_id"])
+        if (
+            session is None
+            or session.client_session_id
+            != self._client_session_id(scope.goal_id, link["owner_id"], generation - 1)
+            or self.registry.owner_turn_failure_category(
+                session.session_id, candidate["client_turn_id"]
+            )
+            is not None
+            or not self.registry.has_user_input_turn_id(
+                session.session_id, candidate["client_turn_id"]
+            )
+            or not self.registry.has_completed_turn(
+                session.session_id, candidate["client_turn_id"]
+            )
+        ):
+            return False
+        if session.status in TERMINAL_SESSION_STATUSES:
+            if (
+                self.registry.completed_turn_kinds([session.session_id]).get(
+                    session.session_id
+                )
+                != "finished"
+            ):
+                return False
+            terminal_at = session.updated_at
+        elif (
+            session.status == "running"
+            and session.mode == "structured"
+            and session.effective_awaiting == "input"
+        ):
+            terminal_at = self.registry.successfully_completed_resumable_turn_at(
+                session.session_id,
+                candidate["client_turn_id"],
+                harness=session.harness,
+            )
+        else:
+            return False
+        if terminal_at is None:
+            return False
+        predecessor_link = dict(link)
+        predecessor_link.update(
+            generation=generation - 1,
+            client_session_id=session.client_session_id,
+            session_id=session.session_id,
+        )
+        if not self._matches_native_owner_session(scope, predecessor_link, session):
+            return False
+        link_updated_at = link.get("updated_at")
+        if not isinstance(link_updated_at, datetime):
+            return False
+        link_updated_at = (
+            link_updated_at.astimezone(timezone.utc)
+            if link_updated_at.tzinfo is not None
+            else link_updated_at.replace(tzinfo=timezone.utc)
+        )
+        terminal_at = (
+            terminal_at.astimezone(timezone.utc)
+            if terminal_at.tzinfo is not None
+            else terminal_at.replace(tzinfo=timezone.utc)
+        )
+        return link_updated_at < terminal_at
+
+    def _rearm_routed_owner_successor_displacement(self, scope, run_id: str) -> bool:
+        """Rearm one exact later routed displacement without rewriting its journal."""
+        owner_id = self._owner(scope)
+        assert owner_id is not None
+        link = self._link(scope)
+        with control_plane_connection(self.path, timeout=5) as con:
+            result = con.execute(
+                """SELECT i.event_id, i.attempts, i.action_json, i.payload_json,
+                          c.session_id, c.client_turn_id, c.claim_until,
+                          c.updated_at AS claim_updated_at, r.owner_epoch,
+                          y.generation AS continuation_generation,
+                          y.owner_epoch AS continuation_owner_epoch,
+                          y.recovered_at AS continuation_recovered_at
+                   FROM factory_observer_inbox i
+                   JOIN factory_observer_runs r ON r.run_id = i.run_id
+                   JOIN continuity_owner_turn_claims c
+                     ON c.wake_id = i.event_id AND c.run_id = i.run_id
+                   JOIN continuity_owner_recoveries x
+                     ON x.wake_id = i.event_id AND x.state = 'recovered'
+                   JOIN continuity_owner_routed_recoveries y
+                     ON y.wake_id = i.event_id AND y.state = 'recovered'
+                  WHERE i.run_id = ? AND i.state = 'exhausted'
+                    AND i.attempts >= ? AND r.authorized_owner_id = ?
+                    AND c.goal_id = ? AND c.owner_id = ? AND c.state = 'completed'
+                    AND NOT EXISTS (
+                        SELECT 1 FROM continuity_owner_action_intents q
+                         WHERE q.wake_id = i.event_id AND q.run_id = i.run_id
+                    )
+                  ORDER BY i.received_at, i.event_id""",
+                [run_id, MAX_DELIVERIES, owner_id, scope.goal_id, owner_id],
+            )
+            columns = [column[0] for column in result.description]
+            candidates = [dict(zip(columns, row)) for row in result.fetchall()]
+
+        selected = None
+        journal_id = None
+        reserve_needed = False
+        for candidate in candidates:
+            if not _rearmable_completed_worker_wake(
+                candidate["action_json"], candidate["payload_json"]
+            ):
+                continue
+            candidate_journal_id = self._routed_successor_recovery_id(
+                candidate["event_id"]
+            )
+            with control_plane_connection(self.path, timeout=5) as con:
+                row = con.execute(
+                    "SELECT state FROM continuity_owner_routed_recoveries WHERE wake_id = ?",
+                    [candidate_journal_id],
+                ).fetchone()
+            if row is not None and row[0] == "recovered":
+                continue
+            if (
+                row is None
+                and not self._routed_owner_successor_displacement_is_authoritative(
+                    scope, candidate, link
+                )
+            ):
+                continue
+            selected = candidate
+            journal_id = candidate_journal_id
+            reserve_needed = row is None
+            break
+        if selected is None or journal_id is None:
+            return False
+
+        now = self.clock()
+        if reserve_needed:
+            with self._transaction() as con:
+                reserved = con.execute(
+                    """INSERT INTO continuity_owner_routed_recoveries
+                (wake_id, goal_id, owner_id, run_id, session_id,
+                 client_turn_id, claim_until, generation, client_session_id,
+                 owner_epoch, executor_id, executor_until, state, created_at)
+                SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'fencing', ?
+                WHERE EXISTS (
+                    SELECT 1 FROM continuity_owner_recoveries x
+                     WHERE x.wake_id = ? AND x.state = 'recovered'
+                )
+                AND EXISTS (
+                    SELECT 1 FROM continuity_owner_routed_recoveries p
+                     WHERE p.wake_id = ? AND p.state = 'recovered'
+                )
+                AND EXISTS (
+                    SELECT 1 FROM continuity_owner_turn_claims c
+                     WHERE c.wake_id = ? AND c.run_id = ? AND c.goal_id = ?
+                       AND c.owner_id = ? AND c.session_id = ?
+                       AND c.client_turn_id = ? AND c.claim_until = ?
+                       AND c.state = 'completed'
+                )
+                AND EXISTS (
+                    SELECT 1 FROM factory_observer_runs r
+                     WHERE r.run_id = ? AND r.authorized_owner_id = ?
+                       AND r.owner_epoch = ?
+                )
+                AND EXISTS (
+                    SELECT 1 FROM continuity_owner_sessions s
+                     WHERE s.goal_id = ? AND s.owner_id = ?
+                       AND s.generation = ? AND s.client_session_id = ?
+                       AND s.session_id IS NULL AND s.credential_id IS NULL
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM continuity_owner_routed_recoveries y
+                     WHERE y.wake_id = ?
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM continuity_owner_turn_claims active
+                     WHERE active.goal_id = ? AND active.owner_id = ?
+                       AND active.state IN ('claimed', 'sent')
+                )
+                RETURNING wake_id""",
+                    [
+                        journal_id,
+                        scope.goal_id,
+                        owner_id,
+                        run_id,
+                        selected["session_id"],
+                        selected["client_turn_id"],
+                        selected["claim_until"],
+                        link["generation"],
+                        link["client_session_id"],
+                        selected["owner_epoch"],
+                        self._recovery_executor_id,
+                        now + timedelta(seconds=self.claim_seconds),
+                        now,
+                        selected["event_id"],
+                        selected["event_id"],
+                        selected["event_id"],
+                        run_id,
+                        scope.goal_id,
+                        owner_id,
+                        selected["session_id"],
+                        selected["client_turn_id"],
+                        selected["claim_until"],
+                        run_id,
+                        owner_id,
+                        selected["owner_epoch"],
+                        scope.goal_id,
+                        owner_id,
+                        link["generation"],
+                        link["client_session_id"],
+                        journal_id,
+                        scope.goal_id,
+                        owner_id,
+                    ],
+                ).fetchone()
+            if reserved is None:
+                return False
+
+        with self._transaction() as con:
+            result = con.execute(
+                """UPDATE continuity_owner_routed_recoveries
+                   SET executor_id = ?, executor_until = ?
+                 WHERE wake_id = ? AND state = 'fencing'
+                   AND (executor_id IS NULL OR executor_id = ? OR executor_until <= ?)
+                 RETURNING *""",
+                [
+                    self._recovery_executor_id,
+                    self.clock() + timedelta(seconds=self.claim_seconds),
+                    journal_id,
+                    self._recovery_executor_id,
+                    self.clock(),
+                ],
+            )
+            columns = [column[0] for column in result.description]
+            continuation = result.fetchone()
+        if continuation is None:
+            return False
+        continuation = dict(zip(columns, continuation))
+        old_epoch = int(continuation["owner_epoch"])
+        if continuation["fenced_at"] is None:
+            fenced_epoch = self.continuity.fence_owner(
+                run_id,
+                owner_id=owner_id,
+                expected_epoch=old_epoch,
+                recovery_wake_id=journal_id,
+                recovery_executor_id=self._recovery_executor_id,
+                routed_recovery=True,
+            )
+            if fenced_epoch is None:
+                return False
+        else:
+            owner = self.continuity.status(run_id)["owner"]
+            if owner["id"] != owner_id or owner["epoch"] != old_epoch + 1:
+                return False
+            fenced_epoch = old_epoch + 1
+        try:
+            action = json.loads(selected["action_json"])
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return False
+        if not isinstance(action, dict):
+            return False
+        action.pop("escalation", None)
+        action["recovery"] = {
+            "kind": "routed_native_owner_successor_displacement",
+            "prior_attempts": selected["attempts"],
+            "fenced_owner_epoch": old_epoch,
+        }
+        now = self.clock()
+        with self._transaction() as con:
+            authoritative = con.execute(
+                """SELECT 1 FROM continuity_owner_routed_recoveries y
+                   JOIN continuity_owner_recoveries x ON x.wake_id = ?
+                   JOIN continuity_owner_routed_recoveries p ON p.wake_id = ?
+                   JOIN factory_observer_runs r ON r.run_id = y.run_id
+                  WHERE y.wake_id = ? AND y.state = 'fencing'
+                    AND y.executor_id = ? AND y.executor_until > ?
+                    AND y.goal_id = ? AND y.owner_id = ? AND y.run_id = ?
+                    AND y.session_id = ? AND y.client_turn_id = ?
+                    AND y.claim_until = ? AND y.generation = ?
+                    AND y.client_session_id = ? AND y.owner_epoch = ?
+                    AND y.fenced_at IS NOT NULL AND x.state = 'recovered'
+                    AND p.state = 'recovered'
+                    AND r.owner_id = ? AND r.owner_epoch = ?
+                    AND EXISTS (
+                        SELECT 1 FROM factory_observer_inbox i
+                         WHERE i.event_id = ? AND i.run_id = y.run_id
+                           AND i.state = 'exhausted' AND i.attempts >= ?
+                    )
+                    AND EXISTS (
+                        SELECT 1 FROM continuity_owner_turn_claims c
+                         WHERE c.wake_id = ? AND c.run_id = y.run_id
+                           AND c.goal_id = y.goal_id AND c.owner_id = y.owner_id
+                           AND c.session_id = y.session_id
+                           AND c.client_turn_id = y.client_turn_id
+                           AND c.claim_until = y.claim_until AND c.state = 'completed'
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1 FROM continuity_owner_action_intents q
+                         WHERE q.wake_id = ? AND q.run_id = y.run_id
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1 FROM continuity_owner_turn_claims active
+                         WHERE active.goal_id = y.goal_id AND active.owner_id = y.owner_id
+                           AND active.state IN ('claimed', 'sent')
+                    )""",
+                [
+                    selected["event_id"],
+                    selected["event_id"],
+                    journal_id,
+                    self._recovery_executor_id,
+                    now,
+                    scope.goal_id,
+                    owner_id,
+                    run_id,
+                    continuation["session_id"],
+                    continuation["client_turn_id"],
+                    continuation["claim_until"],
+                    continuation["generation"],
+                    continuation["client_session_id"],
+                    old_epoch,
+                    owner_id,
+                    fenced_epoch,
+                    selected["event_id"],
+                    MAX_DELIVERIES,
+                    selected["event_id"],
+                    selected["event_id"],
+                ],
+            ).fetchone()
+            if authoritative is None:
+                return False
+            rearmed = con.execute(
+                """UPDATE factory_observer_inbox SET state = 'pending', attempts = 0,
+                    next_delivery_at = ?, action_json = ?
+                    WHERE event_id = ? AND state = 'exhausted'
+                    RETURNING event_id""",
+                [
+                    now,
+                    json.dumps(action, sort_keys=True, separators=(",", ":")),
+                    selected["event_id"],
+                ],
+            ).fetchone()
+            if rearmed is None:
+                return False
+            con.execute(
+                """UPDATE factory_observer_runs SET next_action_json = ?,
+                    worker_state = 'done', updated_at = ? WHERE run_id = ?""",
+                [
+                    json.dumps(action, sort_keys=True, separators=(",", ":")),
+                    now,
+                    run_id,
+                ],
+            )
+            recovered = con.execute(
+                """UPDATE continuity_owner_routed_recoveries SET state = 'recovered',
+                    recovered_at = ? WHERE wake_id = ? AND state = 'fencing'
+                    AND executor_id = ? AND executor_until > ? RETURNING wake_id""",
+                [now, journal_id, self._recovery_executor_id, now],
+            ).fetchone()
+            if recovered is None:
+                raise _StaleRecovery()
+        return True
 
     def _rearm_routed_owner_displacement(self, scope, run_id: str) -> bool:
         """Fence one former routed-owner displacement after its first recovery.
