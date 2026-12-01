@@ -1388,6 +1388,55 @@ def test_postgres_native_owner_retries_a_proven_precreate_refusal(
         close_control_store(path)
 
 
+def test_postgres_terminal_wake_waits_for_owner_provenance(
+    postgres_control_store, tmp_path, monkeypatch
+):
+    """A delayed routed inventory preserves a terminal wake before consume."""
+    import test_native_continuity_owner as native
+
+    from drover.server.control_store import close_control_store, configure_control_store
+    from drover.server.db import control_plane_connection
+    from drover.server.web.credentials import PostgresCredentialStore
+
+    _, config = postgres_control_store
+    path = tmp_path / "control.duckdb"
+    configure_control_store(path, config)
+    monkeypatch.setenv("DROVER_HOST_STALE_AFTER_SECONDS", "7200")
+    monkeypatch.setenv("DROVER_HOST_OFFLINE_AFTER_SECONDS", "7200")
+    try:
+        runner, collector, store, run_id, _clock = native._runner(
+            tmp_path, event_kind="worker_done"
+        )
+        runner.credentials = PostgresCredentialStore(path)
+        scope = runner.config.goals[0]
+        session_id = runner._session(scope)
+        assert session_id is not None
+        owner_session = runner.registry.get_session(session_id)
+        assert owner_session is not None
+        with control_plane_connection(path) as con:
+            con.execute(
+                "UPDATE harness_sessions SET cwd = ? WHERE session_id = ?",
+                [f"/workspace/worktrees/{session_id}", session_id],
+            )
+
+        assert runner.process_once() == 0
+        [pending] = store.status(run_id)["events"]
+        assert (pending["state"], pending["attempts"]) == ("pending", 0)
+        assert collector.turn_attempts == []
+
+        native._record_routed_owner_inventory(
+            runner,
+            session_id,
+            repo_root=scope.execution_cwds[owner_session.host_id],
+        )
+        assert runner.process_once() == 1
+        [delivered] = store.status(run_id)["events"]
+        assert (delivered["state"], delivered["attempts"]) == ("delivered", 1)
+        assert [attempt[0] for attempt in collector.turn_attempts] == [session_id]
+    finally:
+        close_control_store(path)
+
+
 def test_postgres_routed_owner_continuation_preserves_first_recovery(
     postgres_control_store, tmp_path, monkeypatch
 ):

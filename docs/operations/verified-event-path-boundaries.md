@@ -41,7 +41,7 @@ flowchart TD
     end
 
     subgraph OwnerPhase["3. Owner Acknowledgement (drover:owner/<goal>)"]
-        O1[Ingest commits event & kicks native owner] --> O2["Verify owner session turn is idle"]
+        O1[Ingest commits event & kicks native owner] --> O2["Verify owner provenance and idle turn"]
         O2 --> O3["Claim turn, lease wake, consume delivery"]
         O3 --> O4["Record durable action_intent receipt"]
         O4 --> O5[Verify expected candidate effect]
@@ -103,6 +103,14 @@ flowchart TD
    `_owner_session_turn_idle(session_id)` to ensure the reusable owner session
    has no turn in flight before attempting to consume, avoiding failed delivery
    attempts on an occupied session.
+   For a routed native owner, a terminal worker completion also stays pending
+   while the exact linked session is waiting for immutable launch/worktree
+   provenance. A missing record is readiness, not a failed wake: it neither
+   consumes the delivery nor rotates the launch credential. A present malformed
+   or contradictory record remains a refusal. A worker-start observation (and
+   any ACK for it) is distinct from the terminal completion wake. GitHub receipt
+   settlement also retains its separate path. GitHub API polling is recovery
+   only; it is not this harness-event bridge and is not a webhook.
 3. **Claim, Lease & Consume**: The native owner claims one turn in
    `continuity_owner_turn_claims`, leases the wake, and consumes the delivery
    through `/harness/factory-observer/continuity`.
