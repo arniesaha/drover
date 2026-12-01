@@ -798,22 +798,51 @@ class NativeOwnerRunner:
             rows = result.fetchall()
         row = None
         action = None
+        failure_category = None
         for candidate in rows:
             candidate = dict(zip(columns, candidate))
             # A worker-declared human block must never be reclassified as a
-            # native infrastructure failure.  Keep scanning so an earlier
-            # worker_started wake cannot starve the completed worker result.
+            # native infrastructure failure. Keep scanning so an earlier
+            # nonqualifying wake cannot starve a later completed worker result.
             if not _rearmable_completed_worker_wake(
                 candidate["action_json"], candidate["payload_json"]
             ):
                 continue
+            # A completed recovery is permanently consumed for its own wake;
+            # it must not hide a later independently qualified wake. A fenced
+            # recovery remains the authoritative in-progress candidate and is
+            # resumed below without admitting another recovery first.
+            recovery_state = candidate["recovery_state"]
+            if recovery_state == "recovered":
+                continue
+            if recovery_state == "fencing":
+                row = candidate
+                action = json.loads(candidate["action_json"])
+                break
+            if recovery_state is not None:
+                continue
+            # An ordinary clean owner exit is exhausted history, not a native
+            # infrastructure failure. Qualify each completed worker wake
+            # before selecting it so that such history cannot starve a later
+            # failed or exact structured-auth wake for the same run.
+            terminal_kind = self.registry.completed_turn_kinds(
+                [candidate["session_id"]]
+            ).get(candidate["session_id"])
+            candidate_failure_category = self.registry.owner_turn_failure_category(
+                candidate["session_id"], candidate["client_turn_id"]
+            )
+            if (
+                terminal_kind != "failed"
+                and candidate_failure_category != "authentication_required"
+            ):
+                continue
             row = candidate
             action = json.loads(candidate["action_json"])
+            failure_category = candidate_failure_category
             break
         if row is None or action is None:
             return False
         recovery_state = row["recovery_state"]
-        failure_category = None
         if recovery_state == "recovered":
             return False
         if recovery_state is None:
@@ -822,17 +851,6 @@ class NativeOwnerRunner:
             # normalized infrastructure failure.  A clean process exit may
             # also carry the exact structured daemon auth response; that
             # category is persisted without retaining or interpreting prose.
-            terminal_kind = self.registry.completed_turn_kinds([row["session_id"]]).get(
-                row["session_id"]
-            )
-            failure_category = self.registry.owner_turn_failure_category(
-                row["session_id"], row["client_turn_id"]
-            )
-            if (
-                terminal_kind != "failed"
-                and failure_category != "authentication_required"
-            ):
-                return False
             # A prior terminal settlement may already have rotated the link
             # to an unlaunched generation.  A different live successor is
             # never displaced by this bounded recovery.

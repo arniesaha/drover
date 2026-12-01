@@ -1530,6 +1530,66 @@ def test_finished_owner_turn_without_structured_auth_stays_exhausted(tmp_path):
     assert len(collector.turn_attempts) == 3
 
 
+def test_later_structured_auth_wake_rearms_past_finished_brief_wake(tmp_path):
+    runner, collector, store, run_id, clock = _runner(
+        tmp_path, event_kind="worker_brief_completed"
+    )
+
+    # This completed brief wake exhausts normally: it has a clean owner exit
+    # and no structured infrastructure failure category. It must remain
+    # exhausted history when a later, separately qualified worker_done wake
+    # needs its bounded recovery.
+    for delay in (5, 10, 20):
+        assert runner.process_once() == 1
+        owner_session = runner.registry.get_session(collector.turn_attempts[-1][0])
+        assert owner_session is not None
+        runner.registry.update_session_activity(
+            owner_session.session_id, awaiting="input"
+        )
+        runner.registry.append_event(
+            session_id=owner_session.session_id,
+            event_type="status",
+            payload={"payload": {"exited": 0, "awaiting": "input"}},
+        )
+        clock.advance(delay)
+
+    assert runner.process_once() == 0
+    brief_wake = store.status(run_id)["events"][0]["event_id"]
+    done_wake = store.report(
+        run_id,
+        source="hub",
+        source_event_id="done-after-brief",
+        subject="worker-1",
+        sequence=2,
+        kind="worker_done",
+        summary="done after exhausted brief",
+    )
+
+    for delay in (5, 10, 20):
+        assert runner.process_once() == 1
+        _mark_owner_auth_failure(runner, collector, http_envelope=True)
+        clock.advance(delay)
+
+    assert runner.process_once() == 0
+    assert runner.process_once() == 1
+    status = store.status(run_id)
+    events = {event["event_id"]: event for event in status["events"]}
+    assert events[brief_wake]["state"] == "exhausted"
+    assert events[brief_wake]["attempts"] == 3
+    assert events[done_wake]["state"] == "delivered"
+    assert events[done_wake]["attempts"] == 1
+    with control_plane_connection(runner.path) as con:
+        recovery = con.execute(
+            "SELECT wake_id, state FROM continuity_owner_recoveries"
+        ).fetchone()
+        intents = con.execute(
+            "SELECT count(*) FROM continuity_owner_action_intents WHERE run_id = ?",
+            [run_id],
+        ).fetchone()[0]
+    assert recovery == (done_wake, "recovered")
+    assert intents == 0
+
+
 def test_terminal_failed_owner_turn_never_rearms_worker_human_block(tmp_path):
     runner, collector, store, run_id, clock = _runner(tmp_path)
 
