@@ -2909,6 +2909,52 @@ class HarnessRegistry:
             return None
         return state
 
+    def current_successfully_completed_resumable_turn_id(
+        self, session_id: str, *, harness: str
+    ) -> str | None:
+        """Return one current, successful structured turn without borrowing history.
+
+        A work-coordinator session may be resumed after its original launch
+        turn.  The coordinator still owns the signed *session* and run, while
+        the resumed input has a newly assigned turn ID.  This reader selects
+        only the latest durable input, then reuses the strict resumable reader
+        and current worker-state projection for that exact ID.  It never
+        promotes an older successful turn after a later input, error, blocked
+        report, or approval report.
+
+        This is deliberately a narrow reader for a caller that has already
+        authenticated the coordinator session/run binding.  It does not
+        change the exact-turn contract of
+        :meth:`has_successfully_completed_turn`.
+        """
+        if harness not in {"codex", "claude-code"}:
+            return None
+        with self._connect() as con:
+            rows = con.execute(
+                """SELECT event_id FROM harness_events
+                WHERE session_id = ? AND event_type = 'user_input'
+                ORDER BY created_at DESC, COALESCE(seq, 0) DESC, event_id DESC
+                LIMIT 1""",
+                [session_id],
+            ).fetchall()
+            payloads = self._event_payloads(con, [str(row[0]) for row in rows])
+        if len(rows) != 1:
+            return None
+        try:
+            payload = json.loads(payloads.get(str(rows[0][0])) or "{}")
+        except (TypeError, ValueError):
+            return None
+        turn_id = payload.get("turn_id") if isinstance(payload, dict) else None
+        if not isinstance(turn_id, str) or not turn_id:
+            return None
+        if not self.has_successfully_completed_resumable_turn(
+            session_id, turn_id, harness=harness
+        ):
+            return None
+        if self.current_declared_state_for_turn(session_id, turn_id) != "done":
+            return None
+        return turn_id
+
     def has_successfully_completed_resumable_turn(
         self, session_id: str, turn_id: str, *, harness: str
     ) -> bool:
