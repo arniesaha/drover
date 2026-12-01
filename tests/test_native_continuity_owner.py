@@ -14,6 +14,7 @@ from drover.server.harness.continuity import (
     FactoryObserverContinuity,
     _observation_retry_delay,
 )
+from drover.server.harness.lifecycle import LifecycleStore
 from drover.server.harness.registry import HarnessRegistry
 from drover.server.web.auth import AuthSettings, request_authorized
 from drover.server.web.credentials import CredentialStore
@@ -1447,6 +1448,41 @@ def _record_routed_owner_worktree(runner, session_id, *, repo_root):
     return routed_cwd
 
 
+def _record_routed_owner_inventory(
+    runner, session_id, *, repo_root, branch=None, inventory_session_id=None
+):
+    """Record the host's durable Git inventory without fabricating an event."""
+    routed_cwd = f"/workspace/worktrees/{session_id}"
+    with control_plane_connection(runner.path) as con:
+        con.execute(
+            "UPDATE harness_sessions SET cwd = ? WHERE session_id = ?",
+            [routed_cwd, session_id],
+        )
+    if inventory_session_id is not None:
+        runner.registry.create_session(
+            session_id=inventory_session_id,
+            host_id="studio",
+            harness="codex",
+            command="codex",
+            status="running",
+        )
+    LifecycleStore(runner.path).record_inventory(
+        "studio",
+        [
+            {
+                "path": routed_cwd,
+                "session_id": inventory_session_id or session_id,
+                "repo": f"{repo_root}/.git",
+                "branch": branch or f"refs/heads/drover/{session_id}",
+                "ownership": "owned",
+                "reasons": ["live_session"],
+            }
+        ],
+        runner.clock(),
+    )
+    return routed_cwd
+
+
 def test_routed_native_owner_worktree_keeps_active_claim_and_link(tmp_path):
     runner, collector, store, run_id, _ = _runner(tmp_path)
     scope = runner.config.goals[0]
@@ -1477,6 +1513,133 @@ def test_routed_native_owner_worktree_keeps_active_claim_and_link(tmp_path):
     assert len(collector.launches) == len(collector.turn_attempts) == 1
     assert store.status(run_id)["owner"]["live"]
     assert request_authorized(
+        AuthSettings(enabled=True, api_token="", credentials=runner.credentials),
+        {"Authorization": f"Bearer {owner_token}"},
+        method="POST",
+        path="/harness/factory-observer/continuity",
+    )
+
+
+def test_routed_native_owner_inventory_keeps_active_claim_and_link(tmp_path):
+    """A retained host inventory proves a legacy routed worktree without an event."""
+    runner, collector, store, run_id, _ = _runner(tmp_path)
+    scope = runner.config.goals[0]
+
+    assert runner.process_once() == 1
+    owner_session = runner.registry.get_session(collector.turn_attempts[-1][0])
+    assert owner_session is not None
+    link = runner._link(scope)
+    owner_token = collector.launches[-1][1]["continuity_owner_bearer"]
+    _record_routed_owner_inventory(
+        runner,
+        owner_session.session_id,
+        repo_root=scope.execution_cwds[owner_session.host_id],
+    )
+    inventory = runner.registry.session_worktree_provenance(
+        host_id=owner_session.host_id,
+        session_id=owner_session.session_id,
+        path=f"/workspace/worktrees/{owner_session.session_id}",
+    )
+    assert inventory is not None
+    assert {
+        key: inventory[key]
+        for key in ("host_id", "path", "session_id", "repo", "branch", "ownership")
+    } == {
+        "host_id": owner_session.host_id,
+        "path": f"/workspace/worktrees/{owner_session.session_id}",
+        "session_id": owner_session.session_id,
+        "repo": "/workspace/project/.git",
+        "branch": f"refs/heads/drover/{owner_session.session_id}",
+        "ownership": "owned",
+    }
+
+    assert runner.process_once() == 0
+    retained = runner._link(scope)
+    assert {
+        key: retained[key]
+        for key in ("generation", "session_id", "client_session_id", "credential_id")
+    } == {
+        key: link[key]
+        for key in ("generation", "session_id", "client_session_id", "credential_id")
+    }
+    assert len(collector.launches) == len(collector.turn_attempts) == 1
+    assert store.status(run_id)["owner"]["live"]
+    assert request_authorized(
+        AuthSettings(enabled=True, api_token="", credentials=runner.credentials),
+        {"Authorization": f"Bearer {owner_token}"},
+        method="POST",
+        path="/harness/factory-observer/continuity",
+    )
+
+
+def test_routed_native_owner_inventory_cannot_override_present_launch_event(tmp_path):
+    runner, collector, _, _, _ = _runner(tmp_path)
+    scope = runner.config.goals[0]
+
+    assert runner.process_once() == 1
+    owner_session = runner.registry.get_session(collector.turn_attempts[-1][0])
+    assert owner_session is not None
+    link = runner._link(scope)
+    _record_routed_owner_inventory(
+        runner,
+        owner_session.session_id,
+        repo_root=scope.execution_cwds[owner_session.host_id],
+    )
+    runner.registry.append_event(
+        session_id=owner_session.session_id,
+        event_type="session.started",
+        payload={
+            "worktree": {
+                "path": f"/workspace/worktrees/{owner_session.session_id}",
+                "branch": f"drover/{owner_session.session_id}",
+                "repo_root": "/workspace/foreign",
+            }
+        },
+        seq=0,
+    )
+
+    assert runner.process_once() == 0
+    replaced = runner._link(scope)
+    assert replaced["generation"] == link["generation"] + 1
+    assert replaced["session_id"] is None
+    assert replaced["credential_id"] is None
+    assert len(collector.launches) == len(collector.turn_attempts) == 1
+
+
+@pytest.mark.parametrize(
+    "repo_root,branch,inventory_session_id",
+    [
+        ("/workspace/foreign", None, None),
+        ("/workspace/project", "refs/heads/drover/foreign-session", None),
+        ("/workspace/project", None, "foreign-session"),
+    ],
+)
+def test_routed_native_owner_inventory_rejects_wrong_provenance(
+    tmp_path, repo_root, branch, inventory_session_id
+):
+    runner, collector, _, _, _ = _runner(tmp_path)
+    scope = runner.config.goals[0]
+
+    assert runner.process_once() == 1
+    owner_session = runner.registry.get_session(collector.turn_attempts[-1][0])
+    assert owner_session is not None
+    link = runner._link(scope)
+    owner_token = collector.launches[-1][1]["continuity_owner_bearer"]
+    _record_routed_owner_inventory(
+        runner,
+        owner_session.session_id,
+        repo_root=repo_root,
+        branch=branch,
+        inventory_session_id=inventory_session_id,
+    )
+
+    assert runner.process_once() == 0
+    replaced = runner._link(scope)
+    assert replaced["generation"] == link["generation"] + 1
+    assert replaced["session_id"] is None
+    assert replaced["credential_id"] is None
+    assert len(collector.launches) == len(collector.turn_attempts) == 1
+    assert not request_authorized(
         AuthSettings(enabled=True, api_token="", credentials=runner.credentials),
         {"Authorization": f"Bearer {owner_token}"},
         method="POST",
