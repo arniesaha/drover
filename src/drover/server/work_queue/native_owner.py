@@ -1071,13 +1071,8 @@ class NativeOwnerRunner:
         session = self.registry.get_session(candidate["session_id"])
         if (
             session is None
-            or session.status not in TERMINAL_SESSION_STATUSES
             or session.client_session_id
             != self._client_session_id(scope.goal_id, link["owner_id"], generation - 1)
-            or self.registry.completed_turn_kinds([session.session_id]).get(
-                session.session_id
-            )
-            != "finished"
             or self.registry.owner_turn_failure_category(
                 session.session_id, candidate["client_turn_id"]
             )
@@ -1090,6 +1085,30 @@ class NativeOwnerRunner:
             )
         ):
             return False
+        terminal_at = None
+        if session.status in TERMINAL_SESSION_STATUSES:
+            if (
+                self.registry.completed_turn_kinds([session.session_id]).get(
+                    session.session_id
+                )
+                != "finished"
+            ):
+                return False
+            terminal_at = session.updated_at
+        elif (
+            session.status == "running"
+            and session.mode == "structured"
+            and session.effective_awaiting == "input"
+        ):
+            terminal_at = self.registry.successfully_completed_resumable_turn_at(
+                session.session_id,
+                candidate["client_turn_id"],
+                harness=session.harness,
+            )
+            if terminal_at is None:
+                return False
+        else:
+            return False
         predecessor_link = dict(link)
         predecessor_link.update(
             generation=generation - 1,
@@ -1099,19 +1118,19 @@ class NativeOwnerRunner:
         if not self._matches_native_owner_session(scope, predecessor_link, session):
             return False
         link_updated_at = link.get("updated_at")
-        if not isinstance(link_updated_at, datetime) or session.updated_at is None:
+        if not isinstance(link_updated_at, datetime) or terminal_at is None:
             return False
         link_updated_at = (
             link_updated_at.astimezone(timezone.utc)
             if link_updated_at.tzinfo is not None
             else link_updated_at.replace(tzinfo=timezone.utc)
         )
-        session_updated_at = (
-            session.updated_at.astimezone(timezone.utc)
-            if session.updated_at.tzinfo is not None
-            else session.updated_at.replace(tzinfo=timezone.utc)
+        terminal_at = (
+            terminal_at.astimezone(timezone.utc)
+            if terminal_at.tzinfo is not None
+            else terminal_at.replace(tzinfo=timezone.utc)
         )
-        return link_updated_at < session_updated_at
+        return link_updated_at < terminal_at
 
     def _rearm_routed_owner_displacement(self, scope, run_id: str) -> bool:
         """Fence one former routed-owner displacement after its first recovery.
