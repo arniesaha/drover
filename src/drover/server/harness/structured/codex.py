@@ -34,6 +34,7 @@ supersede):
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -57,6 +58,64 @@ _BOUND_WORK_MCP_ENV_KEYS = (
     "DROVER_WORK_ITEM_NUMBER",
     "DROVER_MCP_TOKEN",
 )
+
+
+def _bound_work_mcp_profile(
+    env: dict[str, str], overrides: list[str]
+) -> tuple[str, Path, str] | None:
+    """Persist one exact stdio-MCP profile for a signed work run.
+
+    ``codex exec resume`` preserves a native thread's history, but Codex only
+    starts a stdio MCP server from a named profile on that path.  The profile
+    contains command shape and environment *names*, never the loopback route,
+    bearer, or signed binding values.  Keying it by the opaque run key keeps
+    concurrent signed runs from sharing mutable configuration.
+    """
+    if not overrides:
+        return None
+    run_key = env.get("DROVER_WORK_RUN_KEY")
+    if not isinstance(run_key, str) or not run_key:
+        return None
+    home_text = env.get("CODEX_HOME")
+    home = Path(home_text) if home_text else Path.home() / ".codex"
+    if not home.is_absolute() or not home.is_dir():
+        raise RuntimeError("bound work MCP profile directory is unavailable")
+
+    name = "drover-work-" + hashlib.sha256(run_key.encode()).hexdigest()[:24]
+    path = home / f"{name}.config.toml"
+    contents = (
+        "[mcp_servers.drover]\n"
+        f"command = {json.dumps(sys.executable)}\n"
+        "args = " + json.dumps(["-m", "drover.server.work_queue.worker_mcp"]) + "\n"
+        "env_vars = "
+        + json.dumps(
+            [
+                "DROVER_WORK_CONTROL_URL",
+                "DROVER_MCP_TOKEN",
+                "DROVER_WORK_RUN_KEY",
+                "DROVER_WORK_GOAL_ID",
+                "DROVER_WORK_ITEM_NUMBER",
+                "PYTHONPATH",
+            ]
+        )
+        + "\n"
+    )
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        try:
+            if path.is_symlink() or path.read_text() != contents:
+                raise RuntimeError("bound work MCP profile does not match run")
+        except OSError as exc:
+            raise RuntimeError("bound work MCP profile is unavailable") from exc
+    except OSError as exc:
+        raise RuntimeError("bound work MCP profile is unavailable") from exc
+    else:
+        with os.fdopen(descriptor, "w") as stream:
+            stream.write(contents)
+            stream.flush()
+            os.fsync(stream.fileno())
+    return name, path, contents
 
 
 def default_command(binary: str | None = None) -> list[str]:
@@ -274,6 +333,9 @@ class CodexDriver:
         self._git_base: str | None = None
         self._git_turn_id: str | None = None
         self._bound_work_mcp_overrides = _bound_work_mcp_overrides(self.env)
+        self._bound_work_mcp_profile = _bound_work_mcp_profile(
+            self.env, self._bound_work_mcp_overrides
+        )
         self._bound_work_mcp_receipt = _bound_work_mcp_receipt(
             self.command, self.env, self._bound_work_mcp_overrides
         )
@@ -334,6 +396,20 @@ class CodexDriver:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 pass
+        self._remove_bound_work_mcp_profile()
+
+    def _remove_bound_work_mcp_profile(self) -> None:
+        profile = self._bound_work_mcp_profile
+        if profile is None:
+            return
+        _, path, contents = profile
+        try:
+            if not path.is_symlink() and path.read_text() == contents:
+                path.unlink()
+        except OSError:
+            # A stale profile has no route, bearer, or signed binding values.
+            # Never delete an unrecognised replacement during teardown.
+            return
 
     # -- turns -----------------------------------------------------------------
 
@@ -387,8 +463,11 @@ class CodexDriver:
         thinking_effort: str | None = None,
     ) -> list[str]:
         command = list(self.command)
-        for override in self._bound_work_mcp_overrides:
-            command.extend(["-c", override])
+        if self._bound_work_mcp_profile is not None:
+            command.extend(["-p", self._bound_work_mcp_profile[0]])
+        else:
+            for override in self._bound_work_mcp_overrides:
+                command.extend(["-c", override])
         if model:
             command.extend(["--model", model])
         if thinking_effort:
