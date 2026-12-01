@@ -1065,7 +1065,6 @@ _MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
         ),
     ),
     (NATIVE_OWNER_RECOVERY_MIGRATION, NATIVE_OWNER_RECOVERY_DDL),
-    (NATIVE_OWNER_ROUTED_RECOVERY_MIGRATION, NATIVE_OWNER_ROUTED_RECOVERY_DDL),
     (
         INTEGRATION_SERIALIZATION_MIGRATION,
         (
@@ -1142,6 +1141,7 @@ _MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
             "CREATE INDEX IF NOT EXISTS audited_delegations_lookup ON audited_delegations (workspace_id, id, expires_at)",
         ),
     ),
+    (NATIVE_OWNER_ROUTED_RECOVERY_MIGRATION, NATIVE_OWNER_ROUTED_RECOVERY_DDL),
 )
 
 #: Session embeddings need pgvector, which is a server-side extension the
