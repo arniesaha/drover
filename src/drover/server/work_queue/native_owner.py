@@ -214,15 +214,32 @@ class NativeOwnerRunner:
             for event in self.registry.list_events(session.session_id)
             if event.event_type == "session.started"
         ]
-        if len(starts) != 1:
-            return False
-        worktree = starts[0].payload.get("worktree")
-        if not isinstance(worktree, dict):
-            return False
-        return (
-            worktree.get("path") == session.cwd
-            and worktree.get("branch") == f"drover/{session.session_id}"
-            and worktree.get("repo_root") == expected_cwd
+        if starts:
+            if len(starts) != 1:
+                return False
+            worktree = starts[0].payload.get("worktree")
+            if not isinstance(worktree, dict):
+                return False
+            return (
+                worktree.get("path") == session.cwd
+                and worktree.get("branch") == f"drover/{session.session_id}"
+                and worktree.get("repo_root") == expected_cwd
+            )
+
+        # Older harnessd instances can retain a live isolated owner session
+        # without its launch event. Do not infer provenance from the cwd: use
+        # only the separately durable, host-reported Git inventory for this
+        # exact host/session/path. A present malformed launch event above
+        # remains a hard refusal and cannot be overridden by inventory.
+        inventory = self.registry.session_worktree_provenance(
+            host_id=session.host_id,
+            session_id=session.session_id,
+            path=session.cwd,
+        )
+        return inventory is not None and (
+            inventory["ownership"] == "owned"
+            and inventory["repo"] == f"{expected_cwd}/.git"
+            and inventory["branch"] == f"refs/heads/drover/{session.session_id}"
         )
 
     def _session(self, scope, *, launch=True) -> str | None:

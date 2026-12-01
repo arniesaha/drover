@@ -899,6 +899,40 @@ class HarnessRegistry:
             )
         return HarnessSession.from_row(rows[0]) if rows else None
 
+    def session_worktree_provenance(
+        self, *, host_id: str, session_id: str, path: str
+    ) -> dict[str, Any] | None:
+        """Return one exact host-reported Git worktree observation.
+
+        Lifecycle inventory is produced by the harness from Git's worktree
+        metadata and retained in the shared control plane. Callers must still
+        validate the repository and branch before accepting this as provenance.
+        """
+        try:
+            with self._connect() as con:
+                rows = _rows(
+                    con,
+                    """SELECT host_id, path, session_id, repo, branch, ownership,
+                              observed_at
+                         FROM session_worktrees
+                        WHERE host_id = ? AND session_id = ? AND path = ?""",
+                    [host_id, session_id, path],
+                )
+        except Exception:  # unavailable inventory is never provenance
+            return None
+        if len(rows) != 1:
+            return None
+        fields = (
+            "host_id",
+            "path",
+            "session_id",
+            "repo",
+            "branch",
+            "ownership",
+            "observed_at",
+        )
+        return {field: rows[0][field] for field in fields}
+
     def sessions_launched_from(
         self, session_ids: list[str], *, limit: int
     ) -> list[HarnessSession]:
