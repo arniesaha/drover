@@ -1654,7 +1654,9 @@ def test_routed_owner_displacement_rearms_one_recovered_worker_wake(
 
     # This is the durable aftermath of the former cwd-only matcher: it revoked
     # the admitted bearer and advanced the link while the valid routed session
-    # was still live.  The terminal result arrives only afterwards.
+    # was still live. Codex remains a reusable running session after its exact
+    # owner turn exits; only that submitted turn's event time proves the
+    # terminal result arrived after displacement.
     assert runner.credentials.revoke_owner_credential(
         admitted["owner_id"], admitted["credential_id"]
     )
@@ -1663,13 +1665,22 @@ def test_routed_owner_displacement_rearms_one_recovered_worker_wake(
     assert displaced["session_id"] is None
     assert displaced["credential_id"] is None
 
+    owner_turn_id = collector.turn_attempts[-1][1]["client_turn_id"]
     runner.registry.update_session_activity(successor.session_id, awaiting="input")
     runner.registry.append_event(
         session_id=successor.session_id,
         event_type="status",
-        payload={"payload": {"exited": 0, "awaiting": "input"}},
+        payload={
+            "payload": {
+                "turn_id": owner_turn_id,
+                "exited": 0,
+                "awaiting": "input",
+            }
+        },
     )
-    runner.registry.update_session_status(successor.session_id, "completed")
+    parked = runner.registry.get_session(successor.session_id)
+    assert parked is not None
+    assert parked.status == "running" and parked.effective_awaiting == "input"
     clock.advance(11)
     runner._settle_expired_claims(scope)
 
@@ -1725,6 +1736,70 @@ def test_routed_owner_displacement_rearms_one_recovered_worker_wake(
     assert len(collector.turn_attempts) == attempts + 1
 
 
+def test_resumable_completion_before_displacement_cannot_use_routed_continuation(
+    tmp_path,
+):
+    """A finished resumable turn before rotation is ordinary exhausted history."""
+    runner, collector, store, run_id, clock = _runner(
+        tmp_path, event_kind="worker_done"
+    )
+    scope = runner.config.goals[0]
+    successor = _dispatch_recovered_worker_successor(runner, collector, clock)
+    _record_routed_owner_worktree(
+        runner,
+        successor.session_id,
+        repo_root=scope.execution_cwds[successor.host_id],
+    )
+    admitted = runner._link(scope)
+
+    # Unlike the routed-identity defect, this exact owner turn settles while
+    # its reusable session remains input-idle before the normal link rotation.
+    # The rotation must compare against this terminal event, not session state.
+    owner_turn_id = collector.turn_attempts[-1][1]["client_turn_id"]
+    runner.registry.update_session_activity(successor.session_id, awaiting="input")
+    runner.registry.append_event(
+        session_id=successor.session_id,
+        event_type="status",
+        payload={
+            "payload": {
+                "turn_id": owner_turn_id,
+                "exited": 0,
+                "awaiting": "input",
+            }
+        },
+    )
+    terminal_at = runner.registry.successfully_completed_resumable_turn_at(
+        successor.session_id, owner_turn_id, harness="codex"
+    )
+    assert terminal_at is not None
+    assert runner.credentials.revoke_owner_credential(
+        admitted["owner_id"], admitted["credential_id"]
+    )
+    clock.advance(11)
+    runner._settle_expired_claims(scope)
+    replaced = runner._replace_link(scope, admitted)
+    with control_plane_connection(runner.path) as con:
+        con.execute(
+            "UPDATE continuity_owner_sessions SET updated_at = ? WHERE goal_id = ?",
+            [terminal_at + timedelta(seconds=1), scope.goal_id],
+        )
+        con.execute(
+            """UPDATE factory_observer_inbox SET state = 'exhausted', attempts = 3
+            WHERE run_id = ?""",
+            [run_id],
+        )
+    assert replaced["session_id"] is None
+
+    attempts = len(collector.turn_attempts)
+    assert runner.process_once() == 0
+    assert len(collector.turn_attempts) == attempts
+    assert store.status(run_id)["inbox_counts"] == {"exhausted": 1}
+    with control_plane_connection(runner.path) as con:
+        assert con.execute(
+            "SELECT count(*) FROM continuity_owner_routed_recoveries"
+        ).fetchone() == (0,)
+
+
 def test_clean_successor_after_recovery_cannot_use_routed_continuation(tmp_path):
     """A post-terminal link rotation is ordinary exhausted history, never a retry."""
     runner, collector, store, run_id, clock = _runner(
@@ -1738,9 +1813,6 @@ def test_clean_successor_after_recovery_cannot_use_routed_continuation(tmp_path)
         repo_root=scope.execution_cwds[successor.host_id],
     )
 
-    # Unlike the routed-identity defect, this successor reaches its terminal
-    # result before the normal link replacement. Make that durable ordering
-    # explicit because the fixture clock is separate from registry wall time.
     runner.registry.update_session_activity(successor.session_id, awaiting="input")
     runner.registry.append_event(
         session_id=successor.session_id,
@@ -2384,6 +2456,41 @@ def test_completion_predicate_keeps_turn_boundary_and_durable_evidence(
     )
     assert not registry.has_completed_turn(session_id, "next-turn")
     assert registry.has_completed_turn(session_id, "third-turn")
+
+
+def test_resumable_completion_timestamp_rejects_later_input(tmp_path):
+    runner, collector, _, _, _ = _runner(tmp_path)
+    assert runner.process_once() == 1
+    session_id, turn = collector.turn_attempts[0]
+    registry = runner.registry
+    registry.append_event(
+        session_id=session_id,
+        event_type="status",
+        payload={
+            "payload": {
+                "turn_id": turn["client_turn_id"],
+                "exited": 0,
+                "awaiting": "input",
+            }
+        },
+    )
+    assert (
+        registry.successfully_completed_resumable_turn_at(
+            session_id, turn["client_turn_id"], harness="codex"
+        )
+        is not None
+    )
+    registry.append_event(
+        session_id=session_id,
+        event_type="user_input",
+        payload={"turn_id": "newer-turn"},
+    )
+    assert (
+        registry.successfully_completed_resumable_turn_at(
+            session_id, turn["client_turn_id"], harness="codex"
+        )
+        is None
+    )
 
 
 def test_post_ingest_completion_settles_claim_and_delivers_successor_once(tmp_path):
