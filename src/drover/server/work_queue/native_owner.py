@@ -186,8 +186,7 @@ class NativeOwnerRunner:
                     return host
         return None
 
-    @staticmethod
-    def _matches_native_owner_session(scope, link: dict, session) -> bool:
+    def _matches_native_owner_session(self, scope, link: dict, session) -> bool:
         """Require the durable link to resolve only its dedicated owner session."""
         expected_cwd = scope.execution_cwds.get(session.host_id)
         if expected_cwd is None:
@@ -197,12 +196,33 @@ class NativeOwnerRunner:
             or session.mode != "structured"
             or session.harness != scope.continuity_owner_harness
             or session.client_session_id != link["client_session_id"]
-            or session.cwd != expected_cwd
         ):
             return False
-        return not (
+        if (
             scope.continuity_owner_model is not None
             and session.model != scope.continuity_owner_model
+        ):
+            return False
+        if session.cwd == expected_cwd:
+            return True
+        # Worktree-capable structured harnesses replace the requested checkout
+        # with an isolated per-session cwd. The daemon records that immutable
+        # launch provenance before starting the driver; accept only its exact
+        # path, branch, and configured repository root for this same session.
+        starts = [
+            event
+            for event in self.registry.list_events(session.session_id)
+            if event.event_type == "session.started"
+        ]
+        if len(starts) != 1:
+            return False
+        worktree = starts[0].payload.get("worktree")
+        if not isinstance(worktree, dict):
+            return False
+        return (
+            worktree.get("path") == session.cwd
+            and worktree.get("branch") == f"drover/{session.session_id}"
+            and worktree.get("repo_root") == expected_cwd
         )
 
     def _session(self, scope, *, launch=True) -> str | None:
