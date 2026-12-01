@@ -267,6 +267,75 @@ class NativeOwnerRunner:
         """Require the durable link to resolve only its dedicated owner session."""
         return self._native_owner_session_provenance(scope, link, session) is True
 
+    def _linked_owner_provenance_pending(self, scope) -> bool:
+        """Whether a live, credentialed owner is awaiting authoritative provenance.
+
+        A routed structured session can be visible before its immutable launch
+        event or the host's worktree inventory.  This is deliberately narrower
+        than a missing session or an unavailable host: only the exact linked,
+        active owner credential and usable structured session may defer a final
+        delivery.  A mismatch remains a refusal in ``_session``.
+        """
+        link = self._link(scope)
+        session_id = link.get("session_id")
+        credential_id = link.get("credential_id")
+        if not isinstance(session_id, str) or not isinstance(credential_id, str):
+            return False
+        credential = self.credentials.get(credential_id)
+        if (
+            credential is None
+            or not credential.is_active
+            or credential.scope != "owner"
+            or credential.owner_id != link["owner_id"]
+        ):
+            return False
+        session = self.registry.get_session(session_id)
+        host = self.registry.get_host(session.host_id) if session is not None else None
+        if (
+            session is None
+            or session.status in TERMINAL_SESSION_STATUSES
+            or host is None
+            or not host.liveness().usable
+        ):
+            return False
+        return self._native_owner_session_provenance(scope, link, session) is None
+
+    def _next_delivery_requires_owner_session(self, run_id: str) -> bool:
+        """Keep bootstrap and receipt settlement independent of an owner session."""
+        with control_plane_connection(self.path, timeout=5) as con:
+            row = con.execute(
+                "SELECT next_action_json FROM factory_observer_runs WHERE run_id = ?",
+                [run_id],
+            ).fetchone()
+            action_json = row[0] if row is not None else None
+            if action_json is None:
+                row = con.execute(
+                    """SELECT payload_json FROM factory_observer_inbox
+                    WHERE run_id = ? AND state = 'pending'
+                    ORDER BY received_at, event_id LIMIT 1""",
+                    [run_id],
+                ).fetchone()
+                payload_json = row[0] if row is not None else None
+            else:
+                payload_json = None
+        try:
+            payload = json.loads(
+                action_json if action_json is not None else payload_json
+            )
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return action_json is not None or payload_json is not None
+        if not isinstance(payload, dict):
+            return action_json is not None or payload_json is not None
+        if action_json is not None:
+            return payload.get("type") not in {
+                "observe_worker_start",
+                "acknowledge_github_acceptance",
+            }
+        return payload.get("kind") not in {
+            "worker_started",
+            "github_acceptance_verified",
+        }
+
     def _session(self, scope, *, launch=True) -> str | None:
         link = self._link(scope)
         session = (
@@ -2552,6 +2621,16 @@ class NativeOwnerRunner:
         if session_id is not None and not self._owner_session_turn_idle(session_id):
             return blocked("owner_session_busy")
         status = self.continuity.status(run_id)
+        if (
+            session_id is None
+            and self._linked_owner_provenance_pending(scope)
+            and self._next_delivery_requires_owner_session(run_id)
+        ):
+            # A final worker wake must remain pending until the existing
+            # dedicated owner has immutable launch/worktree provenance.  Do
+            # not spend its bounded delivery attempts merely because the
+            # older daemon's inventory arrives after the session row.
+            return blocked("owner_session_provenance_pending")
         if not self._expected_effect_materialized(status):
             return blocked("expected_effect_not_materialized")
         owner = status["owner"]

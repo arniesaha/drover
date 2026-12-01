@@ -1619,6 +1619,74 @@ def test_routed_native_owner_holds_fresh_link_until_inventory_arrives(tmp_path):
     assert runner._link(scope) == retained
 
 
+def test_terminal_wake_waits_for_linked_owner_provenance_before_consume(tmp_path):
+    """A terminal wake stays pending until the exact routed owner is proven."""
+    runner, collector, store, run_id, _ = _runner(tmp_path, event_kind="worker_done")
+    scope = runner.config.goals[0]
+
+    session_id = runner._session(scope)
+    assert session_id is not None
+    owner_session = runner.registry.get_session(session_id)
+    assert owner_session is not None
+    link = runner._link(scope)
+    owner_token = collector.launches[-1][1]["continuity_owner_bearer"]
+    with control_plane_connection(runner.path) as con:
+        con.execute(
+            "UPDATE harness_sessions SET cwd = ? WHERE session_id = ?",
+            [f"/workspace/worktrees/{session_id}", session_id],
+        )
+
+    # Old source consumes this wake and records attempt one before it learns
+    # that the routed session has no immutable launch or inventory record.
+    assert runner.process_once() == 0
+    [pending] = store.status(run_id)["events"]
+    assert pending["state"] == "pending"
+    assert pending["attempts"] == 0
+    assert collector.turn_attempts == []
+    assert runner._link(scope) == link
+    assert request_authorized(
+        AuthSettings(enabled=True, api_token="", credentials=runner.credentials),
+        {"Authorization": f"Bearer {owner_token}"},
+        method="POST",
+        path="/harness/factory-observer/continuity",
+    )
+
+    _record_routed_owner_inventory(
+        runner,
+        session_id,
+        repo_root=scope.execution_cwds[owner_session.host_id],
+    )
+    assert runner.process_once() == 1
+    [delivered] = store.status(run_id)["events"]
+    assert delivered["state"] == "delivered"
+    assert delivered["attempts"] == 1
+    assert [attempt[0] for attempt in collector.turn_attempts] == [session_id]
+    assert runner._link(scope) == link
+
+
+def test_terminal_wake_does_not_admit_contradictory_owner_inventory(tmp_path):
+    """A present foreign inventory remains a hard refusal, never readiness."""
+    runner, collector, _store, _run_id, _ = _runner(tmp_path, event_kind="worker_done")
+    scope = runner.config.goals[0]
+
+    session_id = runner._session(scope)
+    assert session_id is not None
+    link = runner._link(scope)
+    owner_token = collector.launches[-1][1]["continuity_owner_bearer"]
+    _record_routed_owner_inventory(runner, session_id, repo_root="/workspace/foreign")
+
+    assert runner.process_once() == 1
+    assert collector.turn_attempts[0][0] != session_id
+    replaced = runner._link(scope)
+    assert replaced["generation"] == link["generation"] + 1
+    assert not request_authorized(
+        AuthSettings(enabled=True, api_token="", credentials=runner.credentials),
+        {"Authorization": f"Bearer {owner_token}"},
+        method="POST",
+        path="/harness/factory-observer/continuity",
+    )
+
+
 def test_routed_native_owner_inventory_cannot_override_present_launch_event(tmp_path):
     runner, collector, _, _, _ = _runner(tmp_path)
     scope = runner.config.goals[0]
