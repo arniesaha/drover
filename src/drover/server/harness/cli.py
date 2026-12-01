@@ -17,6 +17,7 @@ from drover.server.db import (
     control_plane_path,
     duckdb_connect_lock,
     pin_control_plane_connection,
+    startup_control_plane_checkpoint,
 )
 from drover.server.harness.daemon import run_harnessd
 
@@ -49,6 +50,11 @@ def bootstrap_harnessd_schema(cfg: DroverConfig) -> bool:
         # harnessd owns only a control registry/spool.  Never open the
         # lakehouse here: catalog/view bootstrap scans historical data and is
         # neither needed by the daemon nor safe on its startup path.
+        # Fold a failed control-plane checkpoint before bootstrap opens its
+        # schema window.  Without this, a prior checkpoint allocation failure
+        # poisons the local registry instance and every later harness request
+        # only sees DuckDB's downstream invalidation error.
+        startup_control_plane_checkpoint(cfg.duckdb_path)
         bootstrap_control_plane_store(cfg.duckdb_path)
         # A PostgreSQL-configured hub cannot be serving this local DuckDB
         # companion as its control plane. That proves this harnessd owns the
