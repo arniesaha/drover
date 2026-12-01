@@ -1388,6 +1388,73 @@ def test_postgres_native_owner_retries_a_proven_precreate_refusal(
         close_control_store(path)
 
 
+def test_postgres_routed_owner_continuation_preserves_first_recovery(
+    postgres_control_store, tmp_path, monkeypatch
+):
+    """One displaced routed successor gets one new fence without rewriting history."""
+    import test_native_continuity_owner as native
+
+    from drover.server.control_store import close_control_store, configure_control_store
+    from drover.server.db import control_plane_connection
+    from drover.server.web.credentials import PostgresCredentialStore
+
+    _, config = postgres_control_store
+    path = tmp_path / "control.duckdb"
+    configure_control_store(path, config)
+    monkeypatch.setenv("DROVER_HOST_STALE_AFTER_SECONDS", "7200")
+    monkeypatch.setenv("DROVER_HOST_OFFLINE_AFTER_SECONDS", "7200")
+    try:
+        runner, collector, store, run_id, clock = native._runner(
+            tmp_path, event_kind="worker_done"
+        )
+        runner.credentials = PostgresCredentialStore(path)
+        scope = runner.config.goals[0]
+        successor = native._dispatch_recovered_worker_successor(
+            runner, collector, clock
+        )
+        native._record_routed_owner_worktree(
+            runner,
+            successor.session_id,
+            repo_root=scope.execution_cwds[successor.host_id],
+        )
+        admitted = runner._link(scope)
+        assert runner.credentials.revoke_owner_credential(
+            admitted["owner_id"], admitted["credential_id"]
+        )
+        runner._replace_link(scope, admitted)
+        runner.registry.update_session_activity(successor.session_id, awaiting="input")
+        runner.registry.append_event(
+            session_id=successor.session_id,
+            event_type="status",
+            payload={"payload": {"exited": 0, "awaiting": "input"}},
+        )
+        runner.registry.update_session_status(successor.session_id, "completed")
+        clock.advance(11)
+        runner._settle_expired_claims(scope)
+        with control_plane_connection(path) as con:
+            con.execute(
+                """UPDATE factory_observer_inbox SET state = 'exhausted', attempts = 3
+                WHERE run_id = ?""",
+                [run_id],
+            )
+
+        attempts = len(collector.turn_attempts)
+        assert runner.process_once() == 1
+        assert len(collector.turn_attempts) == attempts + 1
+        assert store.status(run_id)["inbox_counts"] == {"delivered": 1}
+        with control_plane_connection(path) as con:
+            assert con.execute(
+                "SELECT state FROM continuity_owner_recoveries"
+            ).fetchone() == ("recovered",)
+            assert con.execute(
+                "SELECT state FROM continuity_owner_routed_recoveries"
+            ).fetchone() == ("recovered",)
+        assert runner.process_once() == 0
+        assert len(collector.turn_attempts) == attempts + 1
+    finally:
+        close_control_store(path)
+
+
 def test_postgres_owner_credential_fence_serializes_generation_replacement(
     postgres_control_store, tmp_path, monkeypatch
 ):

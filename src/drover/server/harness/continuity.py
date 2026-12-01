@@ -1547,6 +1547,7 @@ class FactoryObserverContinuity:
         expected_epoch: int | None = None,
         recovery_wake_id: str | None = None,
         recovery_executor_id: str | None = None,
+        routed_recovery: bool = False,
     ) -> int | None:
         """Invalidate a lost native-owner session before its replacement runs.
 
@@ -1556,6 +1557,13 @@ class FactoryObserverContinuity:
         """
         if (recovery_wake_id is None) != (recovery_executor_id is None):
             raise ValueError("recovery fence requires wake and executor identity")
+        if routed_recovery and recovery_wake_id is None:
+            raise ValueError("routed recovery fence requires wake identity")
+        recovery_table = (
+            "continuity_owner_routed_recoveries"
+            if routed_recovery
+            else "continuity_owner_recoveries"
+        )
         now = self.clock()
         with self._transaction(run_id) as (con, run):
             self._authorized_owner(run, owner_id)
@@ -1572,9 +1580,9 @@ class FactoryObserverContinuity:
                 run["owner_epoch"],
             ]
             if recovery_wake_id is not None:
-                clauses.append("""EXISTS (SELECT 1 FROM continuity_owner_recoveries r
-                    WHERE r.wake_id = ? AND r.state = 'fencing'
-                      AND r.executor_id = ? AND r.executor_until > ?)""")
+                clauses.append(f"""EXISTS (SELECT 1 FROM {recovery_table} r
+                        WHERE r.wake_id = ? AND r.state = 'fencing'
+                          AND r.executor_id = ? AND r.executor_until > ?)""")
                 params.extend([recovery_wake_id, recovery_executor_id, now])
             changed = con.execute(
                 """UPDATE factory_observer_runs SET owner_epoch = ?, lease_until = ?,
@@ -1587,7 +1595,7 @@ class FactoryObserverContinuity:
                 return None
             if recovery_wake_id is not None:
                 marked = con.execute(
-                    """UPDATE continuity_owner_recoveries SET fenced_at = ?
+                    f"""UPDATE {recovery_table} SET fenced_at = ?
                     WHERE wake_id = ? AND state = 'fencing' AND executor_id = ?
                       AND executor_until > ? RETURNING wake_id""",
                     [now, recovery_wake_id, recovery_executor_id, now],
