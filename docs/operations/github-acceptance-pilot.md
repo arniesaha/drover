@@ -400,3 +400,26 @@ then use one subsequent authorized real PR through the installed gate. Inspect
 the actual retained journey/negative-control observations, provider facts, and
 single-close behavior. Live GitHub/installed-pilot acceptance is **not verified
 by these fixtures or this documentation**.
+
+## Continuity reliability boundary
+
+A bound worker and its distinct verifier each submit their own in-turn update.
+A committed terminal update can signal the existing signed continuation path,
+which still revalidates the configured source, current head, required checks,
+profile, and terminal binding before it advances. The ordinary queue has no
+equivalent authority unless the exact provider-ingestion profile is installed.
+
+An admitted transport request or a queued native wake is not owner execution,
+an effect, or an acknowledgement. The native owner fences delivery by owner
+epoch and the exact wake, records a durable action intent before its effect,
+and acknowledges that same wake only after the fenced receipt is present.
+Redelivery and a crash between effect and acknowledgement reconcile the same
+receipt rather than intentionally issuing a second one. A late provider receipt
+uses the same exact source and generation fences; it cannot reopen an unrelated
+settled item.
+
+Scoped private integration exercises covered one signed native-owner route
+(#1086) and one external OpenClaw adapter route (#1087). They are not evidence
+of unattended fleet-wide operation or a general exactly-once guarantee for
+external network side effects. API polling remains a configured recovery path;
+these statements do not describe an automatic monitoring service.
