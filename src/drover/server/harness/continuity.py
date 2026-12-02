@@ -1054,7 +1054,14 @@ class FactoryObserverContinuity:
         return True
 
     @staticmethod
-    def _fence_integration(con, run: dict, owner_id: str, owner_epoch: int) -> None:
+    def _fence_integration(
+        con,
+        run: dict,
+        owner_id: str,
+        owner_epoch: int,
+        *,
+        github_receipt_wake_id: str | None = None,
+    ) -> None:
         if run["delivery_role"] != "integration_serialized":
             return
         changed = con.execute(
@@ -1072,7 +1079,51 @@ class FactoryObserverContinuity:
                 owner_epoch,
             ],
         ).fetchone()
-        if changed is None:
+        if changed is not None:
+            return
+        if github_receipt_wake_id is None:
+            raise ContinuityConflict("integration reservation fence changed")
+
+        # A terminal work acknowledgement may correctly release the serialized
+        # key before the separate provider-verified receipt reaches its native
+        # owner.  That receipt cannot reserve or advance a successor: it may
+        # pass only when it is the exact pending/delivered GitHub receipt for
+        # the same released reservation generation and owner.
+        reservation = _row(
+            con,
+            """SELECT owner_id, run_id, generation, state
+            FROM continuity_integration_reservations
+            WHERE repository = ? AND serialization_key = ?""",
+            [run["serialization_repository"], run["serialization_key"]],
+        )
+        event = _row(
+            con,
+            """SELECT state, source, payload_json, action_json
+            FROM factory_observer_inbox WHERE run_id = ? AND event_id = ?""",
+            [run["run_id"], github_receipt_wake_id],
+        )
+        try:
+            report = json.loads(event["payload_json"]) if event is not None else None
+            action = json.loads(event["action_json"] or "null") if event else None
+        except (TypeError, ValueError, json.JSONDecodeError):
+            report = action = None
+        if not (
+            reservation is not None
+            and reservation["state"] == "released"
+            and reservation["run_id"] == run["run_id"]
+            and reservation["owner_id"] == owner_id
+            and reservation["generation"] == run["serialization_generation"]
+            and event is not None
+            and event["state"] in {"pending", "delivered"}
+            and event["source"] == "github-provider-verdict"
+            and isinstance(report, dict)
+            and report.get("kind") == "github_acceptance_verified"
+            and (
+                event["state"] == "pending"
+                or isinstance(action, dict)
+                and action.get("type") == "acknowledge_github_acceptance"
+            )
+        ):
             raise ContinuityConflict("integration reservation fence changed")
 
     @staticmethod
@@ -1431,6 +1482,7 @@ class FactoryObserverContinuity:
         owner_id: str,
         lease_seconds: int = 60,
         owner_epoch: int | None = None,
+        github_receipt_wake_id: str | None = None,
     ) -> dict:
         _text(owner_id, "owner_id", 191)
         _integer(lease_seconds, "lease_seconds", 0, MAX_LEASE_SECONDS)
@@ -1471,7 +1523,13 @@ class FactoryObserverContinuity:
                 owner_epoch = ?, lease_until = ?, updated_at = ? WHERE run_id = ?""",
                 [owner_id, epoch, until, now, run_id],
             )
-            self._fence_integration(con, run, owner_id, epoch)
+            self._fence_integration(
+                con,
+                run,
+                owner_id,
+                epoch,
+                github_receipt_wake_id=github_receipt_wake_id,
+            )
         return {
             "owner_id": owner_id,
             "owner_epoch": epoch,
@@ -1650,7 +1708,14 @@ class FactoryObserverContinuity:
                 received_at=self.clock(),
             )
 
-    def consume(self, run_id: str, *, owner_id: str, owner_epoch: int) -> dict | None:
+    def consume(
+        self,
+        run_id: str,
+        *,
+        owner_id: str,
+        owner_epoch: int,
+        github_receipt_wake_id: str | None = None,
+    ) -> dict | None:
         """Commit one action intent before delivery; never perform that action.
 
         The same outstanding action is redelivered with bounded backoff. A new
@@ -1660,7 +1725,13 @@ class FactoryObserverContinuity:
             now = self.clock()
             self._authorized_owner(run, owner_id)
             self._fence(run, owner_id, owner_epoch, now)
-            self._fence_integration(con, run, owner_id, owner_epoch)
+            self._fence_integration(
+                con,
+                run,
+                owner_id,
+                owner_epoch,
+                github_receipt_wake_id=github_receipt_wake_id,
+            )
             action = (
                 json.loads(run["next_action_json"]) if run["next_action_json"] else None
             )
@@ -1863,6 +1934,7 @@ class FactoryObserverContinuity:
         wake_id: str,
         action_fingerprint: str,
         artifact: str | None = None,
+        github_receipt_wake_id: str | None = None,
     ) -> dict:
         """Write or reconcile one fenced external-action intent receipt."""
         _text(wake_id, "wake_id", 64)
@@ -1873,7 +1945,13 @@ class FactoryObserverContinuity:
             now = self.clock()
             self._authorized_owner(run, owner_id)
             self._fence(run, owner_id, owner_epoch, now)
-            self._fence_integration(con, run, owner_id, owner_epoch)
+            self._fence_integration(
+                con,
+                run,
+                owner_id,
+                owner_epoch,
+                github_receipt_wake_id=github_receipt_wake_id,
+            )
             event = _row(
                 con,
                 """SELECT state, action_json FROM factory_observer_inbox
@@ -1948,6 +2026,7 @@ class FactoryObserverContinuity:
         owner_epoch: int,
         event_id: str,
         checkpoint: str,
+        github_receipt_wake_id: str | None = None,
     ) -> None:
         """Atomically ack an owner continuation and persist its new checkpoint."""
         _text(event_id, "event_id", 64)
@@ -1965,7 +2044,13 @@ class FactoryObserverContinuity:
                 raise KeyError(event_id)
             if event["state"] == "acknowledged":
                 return  # A replay must never clobber a newer checkpoint/action.
-            self._fence_integration(con, run, owner_id, owner_epoch)
+            self._fence_integration(
+                con,
+                run,
+                owner_id,
+                owner_epoch,
+                github_receipt_wake_id=github_receipt_wake_id,
+            )
             if not event["action_json"]:
                 raise ContinuityConflict("consume the report before acknowledging")
             action = json.loads(event["action_json"])
