@@ -1084,6 +1084,29 @@ class FactoryObserverContinuity:
         if github_receipt_wake_id is None:
             raise ContinuityConflict("integration reservation fence changed")
 
+        # The hint is not authority by itself. It must name the delivery this
+        # operation would consume now, rather than another eligible receipt on
+        # the same run.
+        try:
+            current_action = (
+                json.loads(run["next_action_json"]) if run["next_action_json"] else None
+            )
+        except (TypeError, ValueError, json.JSONDecodeError):
+            current_action = None
+        if isinstance(current_action, dict):
+            current_wake_id = current_action.get("event_id")
+        else:
+            current = _row(
+                con,
+                """SELECT event_id FROM factory_observer_inbox
+                WHERE run_id = ? AND state = 'pending'
+                ORDER BY received_at, event_id LIMIT 1""",
+                [run["run_id"]],
+            )
+            current_wake_id = current["event_id"] if current is not None else None
+        if current_wake_id != github_receipt_wake_id:
+            raise ContinuityConflict("github receipt fence does not match delivery")
+
         # A terminal work acknowledgement may correctly release the serialized
         # key before the separate provider-verified receipt reaches its native
         # owner.  That receipt cannot reserve or advance a successor: it may
@@ -1486,6 +1509,8 @@ class FactoryObserverContinuity:
     ) -> dict:
         _text(owner_id, "owner_id", 191)
         _integer(lease_seconds, "lease_seconds", 0, MAX_LEASE_SECONDS)
+        if github_receipt_wake_id is not None:
+            _text(github_receipt_wake_id, "github_receipt_wake_id", 64)
         with self._transaction(run_id) as (con, run):
             now = self.clock()
             self._authorized_owner(run, owner_id)
@@ -1725,6 +1750,8 @@ class FactoryObserverContinuity:
             now = self.clock()
             self._authorized_owner(run, owner_id)
             self._fence(run, owner_id, owner_epoch, now)
+            if github_receipt_wake_id is not None:
+                _text(github_receipt_wake_id, "github_receipt_wake_id", 64)
             self._fence_integration(
                 con,
                 run,
@@ -1735,6 +1762,12 @@ class FactoryObserverContinuity:
             action = (
                 json.loads(run["next_action_json"]) if run["next_action_json"] else None
             )
+            if (
+                github_receipt_wake_id is not None
+                and isinstance(action, dict)
+                and action.get("event_id") != github_receipt_wake_id
+            ):
+                raise ContinuityConflict("github receipt fence does not match delivery")
             if action:
                 event = _row(
                     con,
@@ -1896,6 +1929,11 @@ class FactoryObserverContinuity:
                     "UPDATE factory_observer_runs SET next_action_json = ?, updated_at = ? WHERE run_id = ?",
                     [canonical_payload(action), now, run_id],
                 )
+            if (
+                github_receipt_wake_id is not None
+                and action["event_id"] != github_receipt_wake_id
+            ):
+                raise ContinuityConflict("github receipt fence does not match delivery")
             attempts = event["attempts"] + 1
             con.execute(
                 """UPDATE factory_observer_inbox SET state = 'delivered',
@@ -1939,6 +1977,10 @@ class FactoryObserverContinuity:
         """Write or reconcile one fenced external-action intent receipt."""
         _text(wake_id, "wake_id", 64)
         _text(action_fingerprint, "action_fingerprint", 191)
+        if github_receipt_wake_id is not None:
+            _text(github_receipt_wake_id, "github_receipt_wake_id", 64)
+            if github_receipt_wake_id != wake_id:
+                raise ContinuityConflict("github receipt fence does not match delivery")
         if artifact is not None:
             _text(artifact, "artifact", 2000)
         with self._transaction(run_id) as (con, run):
@@ -2031,6 +2073,10 @@ class FactoryObserverContinuity:
         """Atomically ack an owner continuation and persist its new checkpoint."""
         _text(event_id, "event_id", 64)
         _text(checkpoint, "checkpoint")
+        if github_receipt_wake_id is not None:
+            _text(github_receipt_wake_id, "github_receipt_wake_id", 64)
+            if github_receipt_wake_id != event_id:
+                raise ContinuityConflict("github receipt fence does not match delivery")
         with self._transaction(run_id) as (con, run):
             now = self.clock()
             self._authorized_owner(run, owner_id)
