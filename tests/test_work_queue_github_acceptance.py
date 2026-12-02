@@ -2038,7 +2038,9 @@ def test_host_deferred_close_recovery_redelivery_rebuilds_plain_evidence_outcome
 
     service.store.event = fail_outcome
     with pytest.raises(RuntimeError, match="host-deferred"):
-        service.advance_deferred_verification("goal", 1)
+        service.advance_deferred_verification(
+            "goal", 1, signed_github_continuation=True
+        )
     service.store.event = original_event
     assert client.closed == 1
     key = identity(verify["run_key"], "verified", None)
