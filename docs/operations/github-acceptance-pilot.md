@@ -166,14 +166,22 @@ binding, malformed evidence, or unavailable provider read does not continue a
 work item. A constituent `check_run` never creates a rollup by itself.
 
 GitHub may omit `workflow_run.pull_requests` for a valid completed run. In that
-shape, the worker may continue only one unambiguous installed
-`github_event_delivery_profiles` entry for the same repository, and only after
-the normal service adapter re-reads that entry's configured PR, current head,
-profile, and required checks. A unique hub item may supply its canonical PR URL
-instead. A payload branch, an arbitrary hub item, a second configured delivery
-entry, a supplied mismatched PR, or a stale payload head grants nothing. The
-delivery remains a CI prompt; it is never a behavioral verdict or native-owner
-ACK.
+shape, the worker reads each exact installed delivery candidate for the same
+repository through `GitHubProvider` and selects exactly one *current eligible*
+source: its configured issue must be open, its configured PR and profile
+revision must agree, and that PR's current head must equal the signed payload
+head. Closed historical profiles and unrelated PR heads therefore do not block
+a fresh configured source. Two current matches fail closed. A unique hub item
+may instead narrow the read to its canonical PR URL; a missing or malformed hub
+PR never opens a repository-wide fallback. When GitHub supplies a PR number,
+it must match the configured PR even if another PR has the same SHA. The normal
+service adapter then re-reads its configured PR, current head, profile, and
+required checks before it advances. A retained close-recovery delivery with a
+canonical hub PR may reread its closed configured issue to preserve its pending
+native wake; terminal settled historical issues gain no new work. Provider
+unavailability leaves the signed delivery retryable and observable. This
+continuation is a signal to the normal service path, not provider acceptance or
+a native receipt ACK.
 
 For a signed-ingress-only pilot, include the acceptance and event-delivery
 maps but omit that issue from `github_provider_ingestion_profiles`. The API

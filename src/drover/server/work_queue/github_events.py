@@ -177,14 +177,16 @@ class GitHubWebhookWorker:
             self.receiver.count("linked")
         return item
 
-    def _configured_ci_target(self, repo, *, pull_number=None):
-        """Return one installed exact delivery target, never a branch guess.
+    def _configured_ci_target(self, repo, sha, *, pull_number=None):
+        """Resolve one current configured source, never a branch guess.
 
         GitHub omits ``workflow_run.pull_requests`` for some valid runs.  The
-        only fallback is an unambiguous reviewed delivery mapping; the service
-        still rereads its exact provider source, head, and required checks.
+        only fallback rereads every exact reviewed candidate and accepts one
+        current eligible source.  Historical closed profiles therefore do not
+        block a fresh source, and a matching profile still has no authority
+        until the service performs its own second revalidation.
         """
-        if not isinstance(repo, str) or not repo:
+        if not isinstance(repo, str) or not repo or not _sha(sha):
             return None
         config = getattr(self.service, "config", None)
         candidates = []
@@ -214,6 +216,28 @@ class GitHubWebhookWorker:
                     continue
                 if number <= 0:
                     continue
+                try:
+                    provider, _, ref, item = self.service.item(scope.goal_id, number)
+                    closed = item.get("state") == "closed"
+                    if item.get("state") not in {"open", "closed"}:
+                        continue
+                    # An unlinked delivery must not rediscover a historical
+                    # closed acceptance. A canonical hub PR mapping remains
+                    # eligible for the existing retained-close recovery path.
+                    if closed and pull_number is None:
+                        continue
+                    source = provider.acceptance_source(ref, allow_closed=closed)
+                except ProviderUnavailable:
+                    raise
+                except (KeyError, PermissionError, ValueError):
+                    continue
+                if (
+                    source.get("repo") != repo
+                    or source.get("pull") != profile.pull_number
+                    or source.get("profile") != revision
+                    or source.get("head") != sha
+                ):
+                    continue
                 candidates.append(
                     (scope.repo, scope.goal_id, number, profile.pull_number)
                 )
@@ -241,16 +265,20 @@ class GitHubWebhookWorker:
         if not callable(advance) or target is None:
             return False
         repo, goal_id, item_number, pull_number = target
-        return (
-            advance(
-                repo,
-                pull_number,
-                sha,
-                goal_id=goal_id,
-                item_number=item_number,
+        try:
+            return (
+                advance(
+                    repo,
+                    pull_number,
+                    sha,
+                    goal_id=goal_id,
+                    item_number=item_number,
+                )
+                == "pending"
             )
-            == "pending"
-        )
+        except ProviderUnavailable:
+            self.receiver.count("provider_unavailable")
+            return True
 
     def _process(self, event_type, payload):
         if event_type == "pull_request":
@@ -313,17 +341,21 @@ class GitHubWebhookWorker:
         pr_number = prs[0].get("number") if prs and isinstance(prs[0], dict) else None
         item = self._item(payload, pr_number=pr_number, branch=branch)
         if item is None:
-            target = self._configured_ci_target(
-                (payload.get("repository") or {}).get("full_name")
-            )
             if (
                 event_type == "workflow_run"
                 and node.get("conclusion") == "success"
                 and sha
                 and not prs
-                and target is not None
             ):
-                return self._continue_configured_exact_ci(target, sha)
+                try:
+                    target = self._configured_ci_target(
+                        (payload.get("repository") or {}).get("full_name"), sha
+                    )
+                except ProviderUnavailable:
+                    self.receiver.count("provider_unavailable")
+                    return True
+                if target is not None:
+                    return self._continue_configured_exact_ci(target, sha)
             return
         conclusion = node.get("conclusion")
         exact = bool(sha and sha == item.get("head_sha"))
@@ -370,9 +402,13 @@ class GitHubWebhookWorker:
                 mapped_pull = self._mapped_pull_number(item, item.get("repo"))
                 if mapped_pull is None:
                     return False
-                target = self._configured_ci_target(
-                    item.get("repo"), pull_number=mapped_pull
-                )
+                try:
+                    target = self._configured_ci_target(
+                        item.get("repo"), sha, pull_number=mapped_pull
+                    )
+                except ProviderUnavailable:
+                    self.receiver.count("provider_unavailable")
+                    return True
                 return self._continue_configured_exact_ci(target, sha)
             return self._continue_exact_ci(item, pr_number, sha)
         return False
