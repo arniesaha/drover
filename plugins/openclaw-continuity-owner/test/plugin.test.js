@@ -21,13 +21,16 @@ function projection(overrides = {}) {
     version: 1, run_id: "run_PLUGIN497", session_id: "mock-observer", expected_revision: 4,
     authority: "taskflow", objective: "Canary", checkpoint: "Waiting for explicit owner",
     authority_scope: "implementation", scope_limit: "commit_only",
-    delivery_role: "standard", integration_serialization: null,
+    delivery_role: "standard", expected_effect_artifact: null,
+    committed_provenance: null, m2_ack_pending: null,
+    integration_serialization: null,
     owner_handoff: { authorized_owner_id: OWNER_PRINCIPAL, state: "owner_lease_required" },
     owner: { id: OWNER_PRINCIPAL, epoch: 1, lease_until: "2099-10-03T00:00:00+00:00", live: true },
+    owner_telemetry: null,
     worker_state: "brief_completed", terminal_release: false, next_action: null,
     recovery: "continue_owner", owner_wake: true, inbox_counts: { pending: 1 },
     completion_receipts: { counts: {}, errors: [] },
-    events: [], has_more: true, ...overrides,
+    events: [], acknowledged_events: [], has_more: true, ...overrides,
   };
 }
 
@@ -382,6 +385,39 @@ test("only the configured owner and canary sessions receive the one tool", async
   const { api, registrations } = fakeApi(f.config);
   register(api);
   assert.equal(registrations[0].factory({ assertInvocationCurrent() {} }), null);
+});
+
+test("registered poll accepts the current strict acknowledgement projection", async (t) => {
+  const acknowledged = {
+    event_id: EVENT, attempts: 1, acknowledged_at: "2026-12-01T20:00:00+00:00",
+    report: { source: "drover", source_event_id: "worker-done", subject: "worker", sequence: 1,
+      kind: "worker_done", summary: "Worker completed" },
+    action: { action_id: "observer-action-" + EVENT, type: "review_worker_result" },
+    action_intent: { wake_id: EVENT, action_fingerprint: "observer-action-" + EVENT,
+      state: "complete", artifact: "native-owner:fixture", owner_epoch: 1, effect_recorded: true },
+    owner_claim: { wake_id: EVENT, client_turn_id: "owner-turn", state: "completed", owner_epoch: 1,
+      created_at: "2026-12-01T20:00:00+00:00", updated_at: "2026-12-01T20:00:01+00:00" },
+  };
+  const current = projection({
+    expected_effect_artifact: "native-owner:fixture", committed_provenance: true,
+    m2_ack_pending: false,
+    owner_telemetry: { owner_id: OWNER_PRINCIPAL, session_activity_at: null, last_error: null },
+    inbox_counts: { acknowledged: 1 }, acknowledged_events: [acknowledged],
+  });
+  const f = await fixture(t, (_req, res) => res.end(JSON.stringify({ continuity: current })));
+  const result = await tool(f.config).execute("poll", call("poll"));
+  assert.equal(result.details.continuity.acknowledged_events[0].event_id, EVENT);
+  assert.equal(result.details.continuity.committed_provenance, true);
+
+  const unknown = await fixture(t, (_req, res) => res.end(JSON.stringify({
+    continuity: projection({ unreviewed_reply_field: true }),
+  })));
+  await assert.rejects(tool(unknown.config).execute("poll", call("poll")), /reply schema/);
+
+  const normalized = await fixture(t, (_req, res) => res.end(JSON.stringify({
+    version: 1, delivery: null, event_id: null, continuity: projection(),
+  })));
+  await assert.rejects(tool(normalized.config).execute("poll", call("poll")), /boundary envelope/);
 });
 
 test("parent and owner polls retain pending state; never POST or auto-ack", async (t) => {
