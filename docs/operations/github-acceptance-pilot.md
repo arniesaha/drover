@@ -165,6 +165,30 @@ acceptance facts. A stale head, missing/pending/skipped/failed check, absent
 binding, malformed evidence, or unavailable provider read does not continue a
 work item. A constituent `check_run` never creates a rollup by itself.
 
+GitHub may omit `workflow_run.pull_requests` for a valid completed run. In that
+shape, the worker reads each exact installed delivery candidate for the same
+repository through `GitHubProvider` and selects exactly one *current eligible*
+source: its configured issue must be open, its configured PR and profile
+revision must agree, and that PR's current head must equal the signed payload
+head. Closed historical profiles and unrelated PR heads therefore do not block
+a fresh configured source. Two current matches fail closed. A unique hub item
+may instead narrow the read to its canonical PR URL; a missing or malformed hub
+PR never opens a repository-wide fallback. When GitHub supplies a PR number,
+it must match the configured PR even if another PR has the same SHA. The normal
+service adapter then re-reads its configured PR, current head, profile, and
+required checks before it advances. A retained close-recovery delivery with a
+canonical hub PR may reread its closed configured issue to preserve its pending
+native wake; terminal settled historical issues gain no new work. Provider
+unavailability leaves the signed delivery retryable and observable. This
+continuation is a signal to the normal service path, not provider acceptance or
+a native receipt ACK.
+
+For a signed-ingress-only pilot, include the acceptance and event-delivery
+maps but omit that issue from `github_provider_ingestion_profiles`. The API
+poller scans only the latter exact map, so this leaves the configured delivery
+webhook-only without changing the global polling setting or another goal's
+polling behavior.
+
 The continuation only schedules a separate verifier after its bound work turn
 is terminal. A verifier report remains a durable intent until its exact turn is
 terminal and fresh `acceptance_facts` reads agree. If an exact green CI delivery
