@@ -186,8 +186,18 @@ a native receipt ACK.
 For a signed-ingress-only pilot, include the acceptance and event-delivery
 maps but omit that issue from `github_provider_ingestion_profiles`. The API
 poller scans only the latter exact map, so this leaves the configured delivery
-webhook-only without changing the global polling setting or another goal's
+without API polling, without changing the global setting or another goal's
 polling behavior.
+
+The ordinary `QueueExecutionWorker` is also an API-observation fallback: it
+may advance a GitHub deferred work or verification stage only when that same
+exact provider-ingestion mapping is installed. A green provider read by the
+ordinary queue therefore cannot advance an ingress-only delivery. Retained
+signed GitHub delivery and committed bound-terminal-event continuations call
+the internal `advance_github_ci` path instead; that path re-reads the exact
+source, profile, head, required checks, and terminal bindings before it
+advances. The distinction is internal to the service and is not selectable by
+a work-control caller.
 
 The continuation only schedules a separate verifier after its bound work turn
 is terminal. A verifier report remains a durable intent until its exact turn is

@@ -785,6 +785,163 @@ def test_committed_terminal_events_continue_exact_github_pair_without_poller(
     assert scope.github_provider_ingestion_profiles == {}
 
 
+def test_queue_inspection_needs_ingestion_opt_in_but_signed_ci_continues_pair(
+    launch_path, monkeypatch
+):
+    """Ordinary queue inspection cannot impersonate a signed CI continuation."""
+    service, bridge, _registry, provider, harnessd = launch_path
+    scope = _install_github_recovery_profile(service, bridge, provider)
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+    monkeypatch.setattr(
+        provider,
+        "exact_head_check_state",
+        lambda _head, _branch: "green",
+        raising=False,
+    )
+    source = provider.acceptance_source(None)
+    monkeypatch.setattr(
+        provider,
+        "acceptance_facts",
+        lambda _ref, evidence: {
+            **source,
+            "evidence": evidence,
+            "required_checks": [{"name": "required", "app": 42}],
+        },
+        raising=False,
+    )
+    closed = []
+    monkeypatch.setattr(
+        provider, "close", lambda ref: closed.append(ref), raising=False
+    )
+
+    work = service.launch(
+        "launch",
+        866,
+        "queue-must-not-advance-github",
+        5,
+        actor=WorkActor("control:queue-execution", "nix"),
+    )
+    work_session = bridge.registry.get_session(work["session_id"])
+    assert work_session is not None
+    host = WorkActor("credential:host", "worker", host_id=work_session.host_id)
+    assert service.update("launch", 866, work["run_key"], "complete", actor=host) == {
+        "outcome": "deferred"
+    }
+    monkeypatch.setattr(bridge, "terminal_work_done", lambda _run_key: True)
+
+    worker = QueueExecutionWorker(service)
+    worker.reconciler = SimpleNamespace(
+        poll=lambda: {
+            "actions": [
+                {"kind": "inspect_execution", "goal_id": "launch", "number": 866}
+            ]
+        }
+    )
+    worker.process_once()
+    assert [row["run_role"] for row in service.store.links()] == ["work"]
+
+    assert (
+        service.advance_github_ci(
+            scope.repo,
+            9,
+            source["head"],
+            goal_id="launch",
+            item_number=866,
+        )
+        == "pending"
+    )
+    links = service.store.links(goal_id="launch", number=866)
+    assert [row["run_role"] for row in links] == ["work", "verify"]
+    verify = links[-1]
+    assert service.update(
+        "launch",
+        866,
+        verify["run_key"],
+        "verified",
+        actor=host,
+        evidence_key="check-run:7",
+    ) == {"outcome": "deferred"}
+
+    worker.reconciler = SimpleNamespace(
+        poll=lambda: {
+            "actions": [
+                {"kind": "verify_candidate", "goal_id": "launch", "number": 866}
+            ]
+        }
+    )
+    worker.process_once()
+    assert closed == []
+
+    assert (
+        service.advance_github_ci(
+            scope.repo,
+            9,
+            source["head"],
+            goal_id="launch",
+            item_number=866,
+        )
+        == "settled"
+    )
+    assert closed == [REF]
+    assert len(harnessd.requests) == 2
+    assert scope.github_provider_ingestion_profiles == {}
+
+
+def test_queue_inspection_uses_the_exact_github_ingestion_opt_in(
+    launch_path, monkeypatch
+):
+    """The ordinary reconciler remains the bounded API-polling fallback."""
+    service, bridge, _registry, provider, harnessd = launch_path
+    scope = _install_github_recovery_profile(service, bridge, provider)
+    scope = scope.model_copy(
+        update={
+            "github_provider_ingestion_profiles": {
+                "866": scope.github_acceptance_profiles["866"].revision
+            }
+        }
+    )
+    service.config = service.config.model_copy(update={"goals": [scope]})
+    bridge.config = service.config
+    provider.scope = scope
+    provider.item["operator_authority_labels"] = ["delivery:integration"]
+    monkeypatch.setattr(
+        provider,
+        "exact_head_check_state",
+        lambda _head, _branch: "green",
+        raising=False,
+    )
+    work = service.launch(
+        "launch",
+        866,
+        "queue-exact-ingestion-opt-in",
+        5,
+        actor=WorkActor("control:queue-execution", "nix"),
+    )
+    work_session = bridge.registry.get_session(work["session_id"])
+    assert work_session is not None
+    assert service.update(
+        "launch",
+        866,
+        work["run_key"],
+        "complete",
+        actor=WorkActor("credential:host", "worker", host_id=work_session.host_id),
+    ) == {"outcome": "deferred"}
+    monkeypatch.setattr(bridge, "terminal_work_done", lambda _run_key: True)
+
+    worker = QueueExecutionWorker(service)
+    worker.reconciler = SimpleNamespace(
+        poll=lambda: {
+            "actions": [
+                {"kind": "inspect_execution", "goal_id": "launch", "number": 866}
+            ]
+        }
+    )
+    worker.process_once()
+
+    assert [row["run_role"] for row in service.store.links()] == ["work", "verify"]
+    assert len(harnessd.requests) == 2
+
+
 def test_terminal_event_bridge_refuses_unbound_or_stale_sessions(
     launch_path, monkeypatch
 ):
@@ -961,7 +1118,9 @@ def test_github_deferred_completion_accepts_bound_terminal_report_before_owner_a
         registry.current_declared_state_for_turn(session.session_id, turn_id) == "done"
     )
 
-    verification = service.advance_deferred_completion("launch", 866)
+    verification = service.advance_deferred_completion(
+        "launch", 866, signed_github_continuation=True
+    )
 
     assert verification is not None
     assert verification["run_role"] == "verify"
@@ -1065,11 +1224,15 @@ def test_github_deferred_completion_accepts_current_resumed_bound_turn(
     # resumed completion or create a second verifier.
     monkeypatch.setattr(service.store, "event", interrupted_outcome)
     with pytest.raises(RuntimeError, match="interrupted after verifier launch"):
-        service.advance_deferred_completion("launch", 866)
+        service.advance_deferred_completion(
+            "launch", 866, signed_github_continuation=True
+        )
     assert len(harnessd.requests) == 2
     monkeypatch.setattr(service.store, "event", original_event)
 
-    verification = service.advance_deferred_completion("launch", 866)
+    verification = service.advance_deferred_completion(
+        "launch", 866, signed_github_continuation=True
+    )
 
     assert verification is not None
     assert verification["run_role"] == "verify"
@@ -1077,7 +1240,12 @@ def test_github_deferred_completion_accepts_current_resumed_bound_turn(
     assert harnessd.requests[-1]["parent_session_id"] == session.session_id
     # A duplicate reconciliation observes the retained outcome; it neither
     # creates another verifier nor needs a native-owner acknowledgement.
-    assert service.advance_deferred_completion("launch", 866) is None
+    assert (
+        service.advance_deferred_completion(
+            "launch", 866, signed_github_continuation=True
+        )
+        is None
+    )
     assert len(harnessd.requests) == 2
 
 
@@ -1148,7 +1316,12 @@ def test_github_deferred_completion_refuses_unsafe_resumed_bound_turn(
     ) == {"outcome": "deferred"}
 
     assert bridge.terminal_work_done(work["run_key"]) is False
-    assert service.advance_deferred_completion("launch", 866) is None
+    assert (
+        service.advance_deferred_completion(
+            "launch", 866, signed_github_continuation=True
+        )
+        is None
+    )
     assert len(harnessd.requests) == 1
 
 
@@ -1238,7 +1411,12 @@ def test_github_deferred_completion_refuses_newer_pending_worker_state(
     )
 
     assert bridge.terminal_work_done(work["run_key"]) is False
-    assert service.advance_deferred_completion("launch", 866) is None
+    assert (
+        service.advance_deferred_completion(
+            "launch", 866, signed_github_continuation=True
+        )
+        is None
+    )
     assert len(harnessd.requests) == 1
 
 

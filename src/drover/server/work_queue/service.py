@@ -1649,24 +1649,34 @@ class WorkService:
             verified_terminal_parent=True,
         )
 
-    def advance_deferred_completion(self, goal_id, number):
+    def advance_deferred_completion(
+        self, goal_id, number, *, signed_github_continuation=False
+    ):
         """Launch one verification run after a bound worker has terminated.
 
         This is internal queue reconciliation, never a caller-selectable update
         action. A worker can request completion while its own turn is running;
         only this path observes its terminal boundary and verifies its signed
         candidate effect before it creates the separate verification session.
+        ``signed_github_continuation`` is reserved for the exact internal CI
+        adapter after it has revalidated the configured source and checks.
         """
         with self.lock:
             scope, provider, policy, ref = self.scope(goal_id, number)
-            configured_github_delivery = scope.github_event_delivery_profiles.get(
-                str(number)
-            ) == getattr(
-                scope.github_acceptance_profiles.get(str(number)), "revision", None
+            profile = scope.github_acceptance_profiles.get(str(number))
+            configured_github_delivery = (
+                profile is not None
+                and scope.github_event_delivery_profiles.get(str(number))
+                == profile.revision
             )
-            if (
-                scope.candidate_source != "local_file"
-                and not configured_github_delivery
+            configured_github_ingestion = (
+                profile is not None
+                and scope.github_provider_ingestion_profiles.get(str(number))
+                == profile.revision
+            )
+            if scope.candidate_source != "local_file" and (
+                not configured_github_delivery
+                or (not signed_github_continuation and not configured_github_ingestion)
             ):
                 return None
             item = self.checked(scope, policy, provider.get_item(ref))
@@ -1747,21 +1757,34 @@ class WorkService:
             )
             return verification
 
-    def advance_deferred_verification(self, goal_id, number):
+    def advance_deferred_verification(
+        self, goal_id, number, *, signed_github_continuation=False
+    ):
         """Accept one bound verifier report after its exact turn succeeds.
 
         This internal reconciliation is the verifier counterpart to
         :meth:`advance_deferred_completion`: the verifier can report a passed
         check while its structured turn is active, but it cannot self-accept.
+        ``signed_github_continuation`` is reserved for the exact internal CI
+        adapter after it has revalidated the configured source and checks.
         """
         with self.lock:
             scope, provider, policy, ref = self.scope(goal_id, number)
-            if scope.candidate_source != "local_file" and not any(
-                self._github_event_delivery(scope, number, row["run_key"])
-                for row in self.store.links(goal_id=goal_id, number=number)
-                if row["run_role"] == "verify"
-            ):
-                return None
+            if scope.candidate_source != "local_file":
+                profile = scope.github_acceptance_profiles.get(str(number))
+                configured_github_ingestion = (
+                    profile is not None
+                    and scope.github_provider_ingestion_profiles.get(str(number))
+                    == profile.revision
+                )
+                if not signed_github_continuation and not configured_github_ingestion:
+                    return None
+                if not any(
+                    self._github_event_delivery(scope, number, row["run_key"])
+                    for row in self.store.links(goal_id=goal_id, number=number)
+                    if row["run_role"] == "verify"
+                ):
+                    return None
             item = self.checked(scope, policy, provider.get_item(ref))
             links = self.store.links(goal_id=goal_id, number=number)
             verify_links = [link for link in links if link["run_role"] == "verify"]
@@ -2029,8 +2052,16 @@ class WorkService:
                             != "green"
                         ):
                             continue
-                        self.advance_deferred_completion(scope.goal_id, int(number))
-                        self.advance_deferred_verification(scope.goal_id, int(number))
+                        self.advance_deferred_completion(
+                            scope.goal_id,
+                            int(number),
+                            signed_github_continuation=True,
+                        )
+                        self.advance_deferred_verification(
+                            scope.goal_id,
+                            int(number),
+                            signed_github_continuation=True,
+                        )
                         pending = pending or (
                             self.advance_github_native_owner(scope, provider, ref)
                             == "pending"
