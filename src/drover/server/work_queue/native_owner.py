@@ -336,6 +336,51 @@ class NativeOwnerRunner:
             "github_acceptance_verified",
         }
 
+    def _github_receipt_wake(self, run_id: str) -> str | None:
+        """Return the one next provider receipt eligible for receipt-only fencing.
+
+        This is only a routing hint.  The continuity transaction repeats the
+        exact event, action, released-generation, and owner checks before it
+        permits a released integration reservation to settle the receipt.
+        """
+        with control_plane_connection(self.path, timeout=5) as con:
+            row = con.execute(
+                "SELECT next_action_json FROM factory_observer_runs WHERE run_id = ?",
+                [run_id],
+            ).fetchone()
+            action_json = row[0] if row is not None else None
+            if action_json is None:
+                row = con.execute(
+                    """SELECT event_id, payload_json FROM factory_observer_inbox
+                    WHERE run_id = ? AND state = 'pending'
+                    ORDER BY received_at, event_id LIMIT 1""",
+                    [run_id],
+                ).fetchone()
+                if row is None:
+                    return None
+                event_id, payload_json = row
+                try:
+                    payload = json.loads(payload_json)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    return None
+                return (
+                    str(event_id)
+                    if isinstance(payload, dict)
+                    and payload.get("kind") == "github_acceptance_verified"
+                    else None
+                )
+        try:
+            action = json.loads(action_json)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+        event_id = action.get("event_id") if isinstance(action, dict) else None
+        return (
+            event_id
+            if isinstance(event_id, str)
+            and action.get("type") == "acknowledge_github_acceptance"
+            else None
+        )
+
     def _session(self, scope, *, launch=True) -> str | None:
         link = self._link(scope)
         session = (
@@ -2524,6 +2569,7 @@ class NativeOwnerRunner:
                     owner_epoch=epoch,
                     wake_id=action["event_id"],
                     action_fingerprint=action["action_id"],
+                    github_receipt_wake_id=action["event_id"],
                 )
                 if reconciled.get("state") != "complete":
                     return False
@@ -2555,6 +2601,7 @@ class NativeOwnerRunner:
                     wake_id=action["event_id"],
                     action_fingerprint=action["action_id"],
                     artifact=artifact,
+                    github_receipt_wake_id=action["event_id"],
                 )
             self.continuity.acknowledge(
                 run_id,
@@ -2562,6 +2609,7 @@ class NativeOwnerRunner:
                 owner_epoch=epoch,
                 event_id=action["event_id"],
                 checkpoint="github acceptance receipt acknowledged",
+                github_receipt_wake_id=action["event_id"],
             )
         except Exception:  # leave the delivered wake/receipt for fenced replay
             return False
@@ -2636,11 +2684,13 @@ class NativeOwnerRunner:
         owner = status["owner"]
         prior_epoch = owner["epoch"] if owner["id"] == owner_id else None
         epoch = prior_epoch if owner["live"] else None
+        github_receipt_wake_id = self._github_receipt_wake(run_id)
         lease = self.continuity.lease(
             run_id,
             owner_id=owner_id,
             owner_epoch=epoch,
             lease_seconds=MAX_LEASE_SECONDS,
+            github_receipt_wake_id=github_receipt_wake_id,
         )
         if prior_epoch is not None and lease["owner_epoch"] != prior_epoch:
             # A naturally expired lease advances the epoch just as an explicit
@@ -2654,7 +2704,10 @@ class NativeOwnerRunner:
                 self._replace_link(scope, link)
                 session_id = None
         action = self.continuity.consume(
-            run_id, owner_id=owner_id, owner_epoch=lease["owner_epoch"]
+            run_id,
+            owner_id=owner_id,
+            owner_epoch=lease["owner_epoch"],
+            github_receipt_wake_id=github_receipt_wake_id,
         )
         if action is None:
             return blocked("delivery_not_due")

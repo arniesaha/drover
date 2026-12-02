@@ -144,7 +144,12 @@ class Collector:
 
 
 def _runner(
-    tmp_path, *, expected_effect=None, event_kind="worker_blocked", m2_ack_pending=None
+    tmp_path,
+    *,
+    expected_effect=None,
+    event_kind="worker_blocked",
+    m2_ack_pending=None,
+    delivery_role="standard",
 ):
     path = tmp_path / "control.duckdb"
     bootstrap_control_plane_store(path)
@@ -175,6 +180,13 @@ def _runner(
         authorized_owner_id=owner_id,
         expected_effect_artifact=expected_effect,
         m2_ack_pending=m2_ack_pending,
+        delivery_role=delivery_role,
+        repository=(
+            "example/project" if delivery_role == "integration_serialized" else None
+        ),
+        serialization_key=(
+            "goal-native" if delivery_role == "integration_serialized" else None
+        ),
     )
     store.report(
         run_id,
@@ -2416,6 +2428,262 @@ def test_later_github_ack_remains_joinable_after_worker_done_exhausts(tmp_path):
     assert acknowledged["action"]["type"] == "acknowledge_github_acceptance"
     assert acknowledged["action_intent"]["state"] == "complete"
     assert acknowledged["action_intent"]["effect_recorded"] is True
+
+
+def _release_serialized_worker(store, run_id, owner_id):
+    """Record the ordinary terminal action that releases a serialized run."""
+    # The ordinary worker completion has already recorded its own effect and
+    # ACK, which correctly releases this run's integration reservation.
+    lease = store.lease(run_id, owner_id=owner_id, lease_seconds=MAX_LEASE_SECONDS)
+    action = store.consume(run_id, owner_id=owner_id, owner_epoch=lease["owner_epoch"])
+    assert action is not None
+    store.action_intent(
+        run_id,
+        owner_id=owner_id,
+        owner_epoch=lease["owner_epoch"],
+        wake_id=action["event_id"],
+        action_fingerprint=action["action_id"],
+        artifact="work-effect:exact",
+    )
+    store.acknowledge(
+        run_id,
+        owner_id=owner_id,
+        owner_epoch=lease["owner_epoch"],
+        event_id=action["event_id"],
+        checkpoint="work effect acknowledged",
+    )
+    assert store.status(run_id)["integration_serialization"]["state"] == "released"
+
+
+def test_late_github_receipt_settles_after_serialized_terminal_release(tmp_path):
+    """A provider receipt is fenced to its released, exact serialized run."""
+    runner, collector, store, run_id, clock = _runner(
+        tmp_path,
+        event_kind="worker_done",
+        delivery_role="integration_serialized",
+    )
+    owner_id = runner.config.goals[0].continuity_owner_id
+    _release_serialized_worker(store, run_id, owner_id)
+
+    wake_id = store.report(
+        run_id,
+        source="github-provider-verdict",
+        source_event_id="verified-after-work-ack",
+        subject="github acceptance",
+        sequence=0,
+        kind="github_acceptance_verified",
+        summary="provider facts verified",
+    )
+    effects = []
+    collector.work_control = SimpleNamespace(
+        github_native_owner_effect=lambda *_args, **_kwargs: effects.append(wake_id)
+        or "github-native-owner:" + "c" * 64
+    )
+    original_acknowledge = runner.continuity.acknowledge
+    crash = {"once": True}
+
+    def crash_after_effect(*args, **kwargs):
+        if crash["once"]:
+            crash["once"] = False
+            raise RuntimeError("post-effect pre-ack interruption")
+        return original_acknowledge(*args, **kwargs)
+
+    runner.continuity.acknowledge = crash_after_effect
+    assert runner.process_once() == 0
+    delivered = store.status(run_id)
+    assert effects == [wake_id]
+    assert delivered["next_action"]["event_id"] == wake_id
+    assert delivered["next_action"]["action_intent"]["state"] == "complete"
+    assert delivered["integration_serialization"]["state"] == "released"
+
+    clock.advance(5)
+    runner.continuity.acknowledge = original_acknowledge
+    assert runner.process_once() == 1
+    settled = store.status(run_id)
+    assert settled["inbox_counts"] == {"acknowledged": 2}
+    assert settled["integration_serialization"]["state"] == "released"
+    assert effects == [wake_id]
+    assert runner.process_once() == 0
+    assert effects == [wake_id]
+
+
+def test_released_github_receipt_cannot_cross_serialized_successor(tmp_path):
+    """A newer reservation generation keeps the old provider receipt pending."""
+    runner, collector, store, run_id, _ = _runner(
+        tmp_path,
+        event_kind="worker_done",
+        delivery_role="integration_serialized",
+    )
+    owner_id = runner.config.goals[0].continuity_owner_id
+    _release_serialized_worker(store, run_id, owner_id)
+    runner.registry.create_session(
+        session_id="observer-successor",
+        host_id="studio",
+        harness="codex",
+        command="codex",
+        status="running",
+        cwd="/workspace/worktrees/successor",
+        handoff_mode="factory_observer",
+        source_session_id="factory/run-native-successor@1",
+    )
+    successor = store.initialize(
+        session_id="observer-successor",
+        objective="Native continuity successor",
+        checkpoint="started",
+        authorized_owner_id=owner_id,
+        delivery_role="integration_serialized",
+        repository="example/project",
+        serialization_key="goal-native",
+    )
+    assert successor != run_id
+    wake_id = store.report(
+        run_id,
+        source="github-provider-verdict",
+        source_event_id="verified-after-successor",
+        subject="github acceptance",
+        sequence=0,
+        kind="github_acceptance_verified",
+        summary="provider facts verified",
+    )
+    effects = []
+    collector.work_control = SimpleNamespace(
+        github_native_owner_effect=lambda *_args, **_kwargs: effects.append(wake_id)
+    )
+
+    assert runner.process_once() == 0
+    assert effects == []
+    status = store.status(run_id)
+    assert status["inbox_counts"] == {"pending": 1, "acknowledged": 1}
+    assert status["integration_serialization"] == {
+        "repository": "example/project",
+        "key": "goal-native",
+        "generation": 2,
+        "owner_epoch": 0,
+        "state": "reserved",
+        "held_by_run": False,
+    }
+
+
+def test_released_serialized_run_rejects_nonprovider_receipt_source(tmp_path):
+    runner, collector, store, run_id, _ = _runner(
+        tmp_path,
+        event_kind="worker_done",
+        delivery_role="integration_serialized",
+    )
+    owner_id = runner.config.goals[0].continuity_owner_id
+    _release_serialized_worker(store, run_id, owner_id)
+    wake_id = store.report(
+        run_id,
+        source="hub",
+        source_event_id="misclassified-provider-receipt",
+        subject="worker-1",
+        sequence=2,
+        kind="github_acceptance_verified",
+        summary="untrusted receipt source",
+    )
+    effects = []
+    collector.work_control = SimpleNamespace(
+        github_native_owner_effect=lambda *_args, **_kwargs: effects.append(wake_id)
+    )
+
+    assert runner.process_once() == 0
+    assert effects == []
+    assert store.status(run_id)["inbox_counts"] == {"pending": 1, "acknowledged": 1}
+
+
+def test_github_receipt_hint_cannot_authorize_another_delivery(tmp_path):
+    """A receipt hint must bind every ledger operation to its own wake."""
+    runner, _collector, store, run_id, clock = _runner(
+        tmp_path,
+        event_kind="worker_done",
+        delivery_role="integration_serialized",
+    )
+    owner_id = runner.config.goals[0].continuity_owner_id
+    lease = store.lease(run_id, owner_id=owner_id, lease_seconds=MAX_LEASE_SECONDS)
+    worker_action = store.consume(
+        run_id, owner_id=owner_id, owner_epoch=lease["owner_epoch"]
+    )
+    assert worker_action is not None
+    clock.advance(1)
+    receipt_wake_id = store.report(
+        run_id,
+        source="github-provider-verdict",
+        source_event_id="later-provider-receipt",
+        subject="github acceptance",
+        sequence=0,
+        kind="github_acceptance_verified",
+        summary="provider facts verified",
+    )
+
+    with pytest.raises(ContinuityConflict, match="does not match delivery"):
+        store.consume(
+            run_id,
+            owner_id=owner_id,
+            owner_epoch=lease["owner_epoch"],
+            github_receipt_wake_id=receipt_wake_id,
+        )
+    with pytest.raises(ContinuityConflict, match="does not match delivery"):
+        store.action_intent(
+            run_id,
+            owner_id=owner_id,
+            owner_epoch=lease["owner_epoch"],
+            wake_id=worker_action["event_id"],
+            action_fingerprint=worker_action["action_id"],
+            github_receipt_wake_id=receipt_wake_id,
+        )
+    with pytest.raises(ContinuityConflict, match="does not match delivery"):
+        store.acknowledge(
+            run_id,
+            owner_id=owner_id,
+            owner_epoch=lease["owner_epoch"],
+            event_id=worker_action["event_id"],
+            checkpoint="wrong hinted acknowledgement",
+            github_receipt_wake_id=receipt_wake_id,
+        )
+    status = store.status(run_id)
+    assert status["next_action"]["event_id"] == worker_action["event_id"]
+    assert status["inbox_counts"] == {"delivered": 1, "pending": 1}
+
+    # The released-reservation exception also refuses a later provider receipt
+    # while an earlier ordinary delivery remains selected.
+    blocked_runner, _, blocked_store, blocked_run_id, blocked_clock = _runner(
+        tmp_path / "released",
+        event_kind="worker_done",
+        delivery_role="integration_serialized",
+    )
+    _release_serialized_worker(blocked_store, blocked_run_id, owner_id)
+    blocked_store.report(
+        blocked_run_id,
+        source="hub",
+        source_event_id="later-worker-event",
+        subject="worker-1",
+        sequence=2,
+        kind="worker_done",
+        summary="ordinary worker delivery",
+    )
+    blocked_clock.advance(1)
+    blocked_receipt_wake = blocked_store.report(
+        blocked_run_id,
+        source="github-provider-verdict",
+        source_event_id="later-provider-receipt",
+        subject="github acceptance",
+        sequence=0,
+        kind="github_acceptance_verified",
+        summary="provider facts verified",
+    )
+    with pytest.raises(ContinuityConflict, match="does not match delivery"):
+        blocked_store.lease(
+            blocked_run_id,
+            owner_id=owner_id,
+            owner_epoch=blocked_store.status(blocked_run_id)["owner"]["epoch"],
+            lease_seconds=MAX_LEASE_SECONDS,
+            github_receipt_wake_id=blocked_receipt_wake,
+        )
+    assert blocked_runner.process_once() == 0
+    assert blocked_store.status(blocked_run_id)["inbox_counts"] == {
+        "pending": 2,
+        "acknowledged": 1,
+    }
 
 
 def _acknowledge_current_wake(store, run_id, owner_id):
