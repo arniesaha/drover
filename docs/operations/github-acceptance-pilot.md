@@ -165,6 +165,22 @@ acceptance facts. A stale head, missing/pending/skipped/failed check, absent
 binding, malformed evidence, or unavailable provider read does not continue a
 work item. A constituent `check_run` never creates a rollup by itself.
 
+GitHub may omit `workflow_run.pull_requests` for a valid completed run. In that
+shape, the worker may continue only one unambiguous installed
+`github_event_delivery_profiles` entry for the same repository, and only after
+the normal service adapter re-reads that entry's configured PR, current head,
+profile, and required checks. A unique hub item may supply its canonical PR URL
+instead. A payload branch, an arbitrary hub item, a second configured delivery
+entry, a supplied mismatched PR, or a stale payload head grants nothing. The
+delivery remains a CI prompt; it is never a behavioral verdict or native-owner
+ACK.
+
+For a signed-ingress-only pilot, include the acceptance and event-delivery
+maps but omit that issue from `github_provider_ingestion_profiles`. The API
+poller scans only the latter exact map, so this leaves the configured delivery
+webhook-only without changing the global polling setting or another goal's
+polling behavior.
+
 The continuation only schedules a separate verifier after its bound work turn
 is terminal. A verifier report remains a durable intent until its exact turn is
 terminal and fresh `acceptance_facts` reads agree. If an exact green CI delivery

@@ -177,6 +177,81 @@ class GitHubWebhookWorker:
             self.receiver.count("linked")
         return item
 
+    def _configured_ci_target(self, repo, *, pull_number=None):
+        """Return one installed exact delivery target, never a branch guess.
+
+        GitHub omits ``workflow_run.pull_requests`` for some valid runs.  The
+        only fallback is an unambiguous reviewed delivery mapping; the service
+        still rereads its exact provider source, head, and required checks.
+        """
+        if not isinstance(repo, str) or not repo:
+            return None
+        config = getattr(self.service, "config", None)
+        candidates = []
+        for scope in getattr(config, "goals", ()):
+            if (
+                getattr(scope, "repo", None) != repo
+                or getattr(scope, "candidate_source", None) != "github"
+                or getattr(scope, "continuity_owner_id", None)
+                != "drover:owner/" + str(getattr(scope, "goal_id", ""))
+            ):
+                continue
+            profiles = getattr(scope, "github_acceptance_profiles", {})
+            deliveries = getattr(scope, "github_event_delivery_profiles", {})
+            for raw_number, revision in deliveries.items():
+                profile = profiles.get(raw_number)
+                if (
+                    profile is None
+                    or revision != getattr(profile, "revision", None)
+                    or not isinstance(getattr(profile, "pull_number", None), int)
+                    or pull_number is not None
+                    and profile.pull_number != pull_number
+                ):
+                    continue
+                try:
+                    number = int(raw_number)
+                except (TypeError, ValueError):
+                    continue
+                if number <= 0:
+                    continue
+                candidates.append(
+                    (scope.repo, scope.goal_id, number, profile.pull_number)
+                )
+        return candidates[0] if len(candidates) == 1 else None
+
+    @staticmethod
+    def _mapped_pull_number(item, repo):
+        """Read only a canonical PR URL from an already-unique hub item."""
+        if item.get("repo") != repo:
+            return None
+        value = item.get("pr")
+        match = (
+            re.fullmatch(
+                r"https://github\.com/" + re.escape(repo) + r"/pull/([1-9][0-9]*)",
+                value,
+            )
+            if isinstance(value, str)
+            else None
+        )
+        return int(match.group(1)) if match else None
+
+    def _continue_configured_exact_ci(self, target, sha):
+        """Use one reviewed mapping; the service owns all provider rereads."""
+        advance = getattr(self.service, "advance_github_ci", None)
+        if not callable(advance) or target is None:
+            return False
+        repo, goal_id, item_number, pull_number = target
+        return (
+            advance(
+                repo,
+                pull_number,
+                sha,
+                goal_id=goal_id,
+                item_number=item_number,
+            )
+            == "pending"
+        )
+
     def _process(self, event_type, payload):
         if event_type == "pull_request":
             self._pull_request(payload)
@@ -238,6 +313,17 @@ class GitHubWebhookWorker:
         pr_number = prs[0].get("number") if prs and isinstance(prs[0], dict) else None
         item = self._item(payload, pr_number=pr_number, branch=branch)
         if item is None:
+            target = self._configured_ci_target(
+                (payload.get("repository") or {}).get("full_name")
+            )
+            if (
+                event_type == "workflow_run"
+                and node.get("conclusion") == "success"
+                and sha
+                and not prs
+                and target is not None
+            ):
+                return self._continue_configured_exact_ci(target, sha)
             return
         conclusion = node.get("conclusion")
         exact = bool(sha and sha == item.get("head_sha"))
@@ -278,6 +364,16 @@ class GitHubWebhookWorker:
                 ),
             )
         if rollup == "ci_green_exact_head":
+            if not isinstance(pr_number, int):
+                if prs:
+                    return False
+                mapped_pull = self._mapped_pull_number(item, item.get("repo"))
+                if mapped_pull is None:
+                    return False
+                target = self._configured_ci_target(
+                    item.get("repo"), pull_number=mapped_pull
+                )
+                return self._continue_configured_exact_ci(target, sha)
             return self._continue_exact_ci(item, pr_number, sha)
         return False
 

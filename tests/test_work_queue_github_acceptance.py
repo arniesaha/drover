@@ -190,6 +190,192 @@ def independent_verdict(service, verify):
     return update(service, verify, "verified", evidence_key="check-run:7")
 
 
+@pytest.mark.parametrize("mapped_hub", [False, True])
+def test_empty_workflow_pr_list_continues_unique_configured_delivery(
+    service, monkeypatch, mapped_hub
+):
+    """A signed CI delivery can use one exact installed profile without a hub item."""
+    monkeypatch.setenv("TEST_TOKEN", "synthetic")
+    monkeypatch.setenv("TEST_GITHUB_WEBHOOK_SECRET", "not-a-real-secret")
+    profile = independent_profile()
+    config = service.config.goals[0].model_dump()
+    config.update(
+        github_acceptance_profiles={"1": profile},
+        github_event_delivery_profiles={"1": profile_revision(profile)},
+        execution_enabled=True,
+        execution_cwds={"host": "/configured/checkout"},
+        brief_ref="docs/quality-pilots/github-event.md",
+        continuity_owner_id="drover:owner/goal",
+        continuity_owner_harness="codex",
+    )
+    config["credential"]["capabilities"] += ["pulls_read", "checks_read"]
+    scope = GoalScope.model_validate(config)
+    webhook = service.config.github_webhook.model_copy(
+        update={"secret_env": "TEST_GITHUB_WEBHOOK_SECRET"}
+    )
+    service.config = service.config.model_copy(
+        update={"goals": [scope], "github_webhook": webhook}
+    )
+    service.github_webhooks.config = webhook
+    client = GitHub()
+    client.overrides["/repos/example/project/issues/1"] = {
+        "number": 1,
+        "state": "open",
+        "body": BODY,
+        "labels": [{"name": "goal:test"}, {"name": "status:queued"}],
+    }
+    service.providers["goal"] = GitHubProvider(
+        service.config.workspace_id, scope, session=client
+    )
+    service.harness.github_event_delivery = lambda run_key, revision: (
+        revision == profile_revision(profile)
+    )
+    service.harness.terminal_work_done = lambda run_key: (
+        service.harness.sessions[run_key].status == "completed"
+    )
+    work = launch(service, "empty-workflow-pr-list")
+    host = WorkActor("credential:host", "worker", host_id="host")
+    assert service.call(
+        "update",
+        {
+            "goal_id": "goal",
+            "number": 1,
+            "run_key": work["run_key"],
+            "action": "complete",
+        },
+        host,
+    ) == {"outcome": "deferred"}
+    service.harness.sessions[work["run_key"]].status = "completed"
+    client.overrides["/repos/example/project/issues/1"]["labels"][-1][
+        "name"
+    ] = "status:review"
+    if mapped_hub:
+        _register(service, session_id="empty-workflow-pr-list", branch="feature")
+        item = service.store.hub_items()[0]
+        service.store.patch_hub_item(
+            item["id"], pr="https://github.com/example/project/pull/9"
+        )
+        service.store.append_github_fact(
+            item["id"],
+            kind="pr_synchronized",
+            detail=json.dumps({"head_sha": SHA}),
+            head_sha=SHA,
+        )
+    worker = GitHubWebhookWorker(
+        service.store,
+        webhook,
+        service.github_webhooks,
+        service=service,
+        retry_delay_seconds=0,
+    )
+    payload = {
+        "repository": {"full_name": "example/project"},
+        "workflow_run": {
+            "status": "completed",
+            "conclusion": "success",
+            "head_sha": SHA,
+            "head_branch": "feature",
+            "pull_requests": [],
+        },
+    }
+
+    stale_payload = copy.deepcopy(payload)
+    stale_payload["workflow_run"]["head_sha"] = "b" * 40
+    stale_body = json.dumps(stale_payload).encode()
+    assert (
+        service.github_webhooks.accept(
+            {
+                "X-GitHub-Delivery": "empty-workflow-pr-list-stale",
+                "X-GitHub-Event": "workflow_run",
+                "X-Hub-Signature-256": "sha256="
+                + hmac.new(
+                    b"not-a-real-secret", stale_body, hashlib.sha256
+                ).hexdigest(),
+            },
+            stale_body,
+        )[0]
+        == 202
+    )
+    assert worker.process_once() == 1
+    assert [row["run_role"] for row in service.store.links()] == ["work"]
+
+    body = json.dumps(payload).encode()
+    assert (
+        service.github_webhooks.accept(
+            {
+                "X-GitHub-Delivery": "empty-workflow-pr-list",
+                "X-GitHub-Event": "workflow_run",
+                "X-Hub-Signature-256": "sha256="
+                + hmac.new(b"not-a-real-secret", body, hashlib.sha256).hexdigest(),
+            },
+            body,
+        )[0]
+        == 202
+    )
+
+    assert worker.process_once() == 1
+    assert [row["run_role"] for row in service.store.links()] == ["work", "verify"]
+
+
+def test_empty_workflow_pr_list_requires_one_matching_configured_delivery():
+    """No hub row or payload branch can select an ambiguous configured target."""
+    profile = SimpleNamespace(revision="r" * 64, pull_number=9)
+
+    def scope(goal_id, repo="example/project"):
+        return SimpleNamespace(
+            goal_id=goal_id,
+            repo=repo,
+            candidate_source="github",
+            continuity_owner_id="drover:owner/" + goal_id,
+            github_acceptance_profiles={"1": profile},
+            github_event_delivery_profiles={"1": profile.revision},
+        )
+
+    calls = []
+    service = SimpleNamespace(
+        config=SimpleNamespace(goals=[scope("one"), scope("two")]),
+        advance_github_ci=lambda *args, **kwargs: calls.append((args, kwargs))
+        or "pending",
+    )
+    worker = GitHubWebhookWorker(
+        SimpleNamespace(find_github_item=lambda **_kwargs: None),
+        SimpleNamespace(),
+        SimpleNamespace(count=lambda *_args: None),
+        service=service,
+    )
+    payload = {
+        "repository": {"full_name": "example/project"},
+        "workflow_run": {
+            "status": "completed",
+            "conclusion": "success",
+            "head_sha": SHA,
+            "head_branch": "not-authority",
+            "pull_requests": [],
+        },
+    }
+
+    assert worker._ci("workflow_run", payload) is None
+    assert calls == []
+
+    service.config.goals = [scope("one")]
+    wrong_repo = copy.deepcopy(payload)
+    wrong_repo["repository"]["full_name"] = "other/project"
+    assert worker._ci("workflow_run", wrong_repo) is None
+    assert calls == []
+
+    mismatched_pr = copy.deepcopy(payload)
+    mismatched_pr["workflow_run"]["pull_requests"] = [{"number": 10}]
+    assert worker._ci("workflow_run", mismatched_pr) is None
+    assert calls == []
+
+    unsupported = {
+        "repository": payload["repository"],
+        "check_suite": payload["workflow_run"],
+    }
+    assert worker._ci("check_suite", unsupported) is None
+    assert calls == []
+
+
 def test_signed_exact_head_ci_continues_opted_github_deferred_pair(
     service, monkeypatch
 ):
