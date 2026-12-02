@@ -86,11 +86,13 @@ names such as `merge` fail validation. A response validation failure can follow
 a committed endpoint call; the owner must poll to resolve the outcome.
 
 `OwnerToolReply` contains `version: 1`, the typed `continuity` projection,
-optional `event_id` for reports, and optional `delivery` for consume. An OpenClaw
-execute handler may render its JSON as a normal tool result. The package tests SDK-shaped
-result wrapping, actual NAS source entry resolution and registration with fake
-registry bookkeeping, not a running
-Gateway. Live discovery and authorization remain untested.
+optional `event_id` for reports, optional `delivery` for consume, and bounded
+owner-delivery and acknowledgement fields when the server supplies them. The
+exported schema remains closed to unknown fields. An OpenClaw execute handler
+may render its JSON as a normal tool result. The package tests SDK-shaped result
+wrapping, actual NAS source entry resolution and registration with fake registry
+bookkeeping, not a running Gateway. Live discovery and authorization remain
+untested.
 
 ## Explicit delivery, reconciliation, and ack
 

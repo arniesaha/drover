@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.58] - 2026-12-02
+
 ### Added
 - `deploy/compose.yaml`: one-command Docker Compose hub (PostgreSQL 17 with
   pgvector, schema init, hub on loopback), documented in Getting Started.
@@ -28,6 +30,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`drover-server pair`, `drover-server profile agents issue`) and lead with
   the web cockpit.
 - `harnessd-rs` declares its 1.89 minimum Rust version.
+- Keep signed GitHub CI continuation source-bound to the configured pull
+  request, head, profile, checks, and terminal bound sessions. Ordinary queue
+  observation advances GitHub work only for that exact configured provider
+  ingestion profile.
+- Preserve bound worker and distinct verifier updates through native-owner
+  epoch fencing, durable action-intent deduplication, late receipt settlement,
+  and same-wake acknowledgement.
+- Publish the OpenClaw continuity-owner schema 0.1.7 with its bounded native
+  delivery and acknowledgement fields.
+
+### Reliability scope
+- Scoped private integration exercises covered a signed native-owner route
+  (#1086) and an external OpenClaw adapter route (#1087). They do not establish
+  unattended fleet-wide operation or a general exactly-once guarantee for
+  external network side effects.
 
 ## [0.6.57] - 2026-11-08
 
