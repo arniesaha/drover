@@ -91,8 +91,10 @@ owner-delivery and acknowledgement fields when the server supplies them. The
 exported schema remains closed to unknown fields. An OpenClaw execute handler
 may render its JSON as a normal tool result. The package tests SDK-shaped result
 wrapping, actual NAS source entry resolution and registration with fake registry
-bookkeeping, not a running Gateway. Live discovery and authorization remain
-untested.
+bookkeeping, not a running Gateway. Private integration #1087 separately
+exercised an authorized external owner effect and same-wake acknowledgement.
+That scoped evidence does not establish unattended fleet-wide behavior or every
+installation; see the [continuity reliability boundary](operations/github-acceptance-pilot.md#continuity-reliability-boundary).
 
 ## Explicit delivery, reconciliation, and ack
 

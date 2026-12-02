@@ -37,8 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preserve bound worker and distinct verifier updates through native-owner
   epoch fencing, durable action-intent deduplication, late receipt settlement,
   and same-wake acknowledgement.
-- Publish the OpenClaw continuity-owner schema 0.1.7 with its bounded native
-  delivery and acknowledgement fields.
+- Align the OpenClaw continuity-owner adapter 0.1.7 metadata and strict
+  acknowledgement tests with the already-merged reply schema.
 
 ### Reliability scope
 - Scoped private integration exercises covered a signed native-owner route
