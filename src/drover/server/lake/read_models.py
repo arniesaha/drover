@@ -192,6 +192,17 @@ def _control_snapshot(con, request):
                     contexts, context_metadata = certified(
                         pg, request["binding"], "contexts"
                     )
+                    if isinstance(contexts.get("contexts"), dict):
+                        from .coverage import context_result
+
+                        contexts = {
+                            "result": context_result(
+                                contexts["contexts"],
+                                opts,
+                                pg=pg,
+                                revision=context_metadata["source_revision"],
+                            )
+                        }
                 except LakeError as exc:
                     context_error = exc.code
             # Never expose legacy native rollups as certified usage. Control
@@ -309,7 +320,9 @@ def run_model(con, request, limits):
         else:
             from .coverage import context_result
 
-            payload = context_result(contexts["contexts"], options)
+            payload = contexts.get("result") or context_result(
+                contexts["contexts"], options
+            )
     elif operation == "coverage":
         payload = {}
     elif operation == "fleet":

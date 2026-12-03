@@ -1,5 +1,6 @@
 """Authoritative source revisions and certified generations use private PG/lakes."""
 
+import json
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
@@ -363,6 +364,41 @@ def test_coverage_bounds_and_receipt_atomicity(verified_lake, monkeypatch):
         tools.drover_context_brief(duckdb_path=path, context_id="ctx")["reason"]
         == "analytics_byte_limit_exceeded"
     )
+
+
+def test_paged_context_source_certifies_complete_population(verified_lake):
+    """A complete source is not limited by one MCP response payload."""
+    from drover.server.db import control_plane_connection
+    from drover.server.lake import coverage
+    from drover.server.mcp import tools
+
+    _, path, config = verified_lake
+    configure_analytics(path, config)
+    coverage.provision_coverage(path)
+    rows = [dict(_context(), context_id=f"ctx-{index:04d}") for index in range(1551)]
+    revision = coverage.publish_context_source(
+        path,
+        [rows[index : index + 500] for index in range(0, len(rows), 500)],
+        publisher="fixture",
+        watermark="snapshot-1",
+        observed_at=datetime.now(timezone.utc),
+    )
+    coverage.certify(path, "contexts")
+    result = tools.drover_recent_contexts(duckdb_path=path, limit=1000)
+    # The public tool retains its smaller response cap; certification retained
+    # every row and did not turn that response cap into source truncation.
+    assert len(result["contexts"]) == 50
+    assert result["truncated"] is True
+    with control_plane_connection(path) as pg:
+        manifest = pg.execute(
+            "SELECT payload FROM lake_coverage_sources WHERE revision=?", [revision]
+        ).fetchone()[0]
+        assert json.loads(manifest)["rows"] == 1551
+        pg.execute(
+            "UPDATE lake_context_source_rows SET payload='{}' WHERE revision=? AND context_id='ctx-0000'",
+            [revision],
+        )
+    assert tools.drover_recent_contexts(duckdb_path=path)["status"] == "unavailable"
 
 
 def test_new_source_head_during_read_never_returns_old_certificate(

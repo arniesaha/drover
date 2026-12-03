@@ -197,12 +197,10 @@ class ContextContainerWriter:
 
     def _sources(self):
         repo = MemoryRepository(self.path)
-        summaries = repo.recent_summaries(limit=self.max_containers + 1)
-        briefs = repo.briefs(limit=self.max_containers + 1)
-        if len(summaries) + len(briefs) > self.max_containers:
-            raise ValueError(
-                "context source exceeds max_containers; no partial snapshot written"
-            )
+        # ``max_containers`` remains the compatibility-store bound.  DuckLake
+        # coverage has its own paged, certified source representation.
+        summaries = repo.recent_summaries(limit=100_000)
+        briefs = repo.briefs(limit=100_000)
         with control_plane_connection(self.path) as pg:
             rows = pg.execute(
                 "SELECT session_id, native_session_id, harness FROM harness_sessions WHERE session_id = ANY(?) OR native_session_id = ANY(?)",
@@ -297,23 +295,49 @@ class ContextContainerWriter:
                 except LakeError as exc:
                     if exc.code != "analytics_coverage_absent":
                         raise
-            existing = {r["context_id"]: r for r in source[4]} if source else {}
+            if source and isinstance(source[4], dict):
+                existing = {
+                    row["context_id"]: row
+                    for row in coverage._context_rows(
+                        pg, source[0], source[4], collect=True
+                    )
+                }
+            else:
+                existing = {r["context_id"]: r for r in source[4]} if source else {}
             changes, stats = self._changes(proposed, existing)
             rows = {**existing, **{r["context_id"]: r for r in changes}}
-            payload = coverage._contexts(list(rows.values()))
+            payload = list(rows.values())
             if apply:
                 now = datetime.now(timezone.utc)
                 # Refresh the observation even when data is unchanged; retain
                 # source generation times in rows and the content hash watermark.
-                coverage.publish_source(
-                    self.path,
-                    "contexts",
-                    payload,
-                    publisher="context-container-worker",
-                    watermark=coverage._hash(payload),
-                    observed_at=now,
-                    _pg=pg,
-                )
+                if len(payload) > coverage.MAX_ROWS:
+                    payload.sort(key=lambda row: row["context_id"])
+                    manifest_watermark = coverage._hash(
+                        [row["context_id"] for row in payload]
+                    )
+                    coverage.publish_context_source(
+                        self.path,
+                        [
+                            payload[index : index + 500]
+                            for index in range(0, len(payload), 500)
+                        ],
+                        publisher="context-container-worker",
+                        watermark=manifest_watermark,
+                        observed_at=now,
+                        _pg=pg,
+                    )
+                else:
+                    payload = coverage._contexts(payload)
+                    coverage.publish_source(
+                        self.path,
+                        "contexts",
+                        payload,
+                        publisher="context-container-worker",
+                        watermark=coverage._hash(payload),
+                        observed_at=now,
+                        _pg=pg,
+                    )
                 coverage.certify(self.path, "contexts", _pg=pg)
             return {
                 "mode": "apply" if apply else "dry-run",
