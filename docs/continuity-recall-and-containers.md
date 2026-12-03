@@ -136,10 +136,16 @@ The worker is off by default:
 enabled = false
 ```
 
-Enabling it requires the central PostgreSQL control store. The all or analytics
-role runs a pass every 60 seconds; the API-only role does not start derived
-workers. The flag is independent of model-worker flags because this producer
-does not call a model. This change does not enable the flag on any host.
+Enabling it requires the central PostgreSQL control store. In compatibility
+mode, the all or analytics role runs a pass every 60 seconds; the API-only role
+does not start derived workers. In DuckLake mode, the long-lived outbox exporter
+owns the mutation fence and publishes the opted-in context source with that
+same fence at startup and on the existing 60-second cadence. After an
+acknowledged export it re-certifies the already verified source against the new
+lake binding; it does not append a full source revision for every export. A
+separate context worker does not contend for a second DuckLake fence. The flag
+is independent of model-worker flags because this producer does not call a
+model. This change does not enable the flag on any host.
 
 Backfill uses the same writer and is dry-run by default, even with the worker
 flag disabled:

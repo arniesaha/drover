@@ -3919,11 +3919,16 @@ def run(
         no_summarizer = no_embeddings = no_briefs = True
 
     context_worker = None
-    if cfg.context_containers_enabled:
+    if cfg.context_containers_enabled and cfg.analytics.backend != "ducklake":
         from drover.server.context_writer import ContextContainerWorker
 
         context_worker = ContextContainerWorker(cfg.duckdb_path)
         context_worker.start()
+    elif cfg.context_containers_enabled:
+        # DuckLake's long-lived exporter owns the mutation fence.  Its
+        # lifecycle performs the same opted-in pass with that fence instead of
+        # starting a competing context worker.
+        log.info("DuckLake exporter owns opted-in context container refreshes")
 
     summarizer: SummarizerWorker | None = None
     live_recap: LiveRecapWorker | None = None

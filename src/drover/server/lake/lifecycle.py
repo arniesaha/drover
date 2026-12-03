@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 # at 500 that averaged ~0.5 s of each MCP read (drover#778). A checkpoint is
 # one maintenance-lane child, so this costs ~1.5 s per 50 exports.
 CHECKPOINT_EVERY_EXPORTS = 50
+CONTEXT_REFRESH_SECONDS = 60
 MAX_RESTARTS = 5
 RESTART_BACKOFF_SECONDS = 1
 RECOVERY_RETRY_INITIAL_SECONDS = 5 * 60
@@ -95,6 +96,8 @@ class ExporterLifecycle:
             if hasattr(config, "analytics")
             else 120
         )
+        self._context_writer = None
+        self._next_context_refresh_monotonic = 0.0
 
     def start(self, *, shutdown_event):
         if self._thread is not None:
@@ -333,6 +336,7 @@ class ExporterLifecycle:
                 self._started = True
                 self._running = True
                 self._ready.set()
+                self._refresh_context_source(exporter, force=True)
                 # A restart after a long run must not wait 500 exports to bound
                 # the serving check again.
                 self._checkpoint(exporter)
@@ -360,6 +364,16 @@ class ExporterLifecycle:
                                     self.config.duckdb_path,
                                     lake_fence=getattr(exporter, "fence", None),
                                 )
+                            self._advance_context_coverage(
+                                exporter,
+                                exported=bool(
+                                    result
+                                    and (
+                                        result.get("exported")
+                                        or result.get("acknowledged")
+                                    )
+                                ),
+                            )
                     else:
                         result = self._export_batch(exporter)
                         if result and (
@@ -369,6 +383,15 @@ class ExporterLifecycle:
                                 self.config.duckdb_path,
                                 lake_fence=getattr(exporter, "fence", None),
                             )
+                        self._advance_context_coverage(
+                            exporter,
+                            exported=bool(
+                                result
+                                and (
+                                    result.get("exported") or result.get("acknowledged")
+                                )
+                            ),
+                        )
                     self._record_recovery_success()
                     if result and result.get("acknowledged"):
                         self._exports_since_checkpoint += 1
@@ -419,6 +442,59 @@ class ExporterLifecycle:
             finally:
                 with self._owner_lock:
                     self._batch_started_at = None
+
+    def _refresh_context_source(self, exporter, *, force):
+        """Publish an opted-in source through the exporter's existing fence.
+
+        This preserves the former worker's sixty-second cadence for derived
+        memory changes.  It is deliberately not called for every export: a
+        complete immutable source can be recertified against a new lake
+        binding without duplicating its rows.
+        """
+        if not getattr(self.config, "context_containers_enabled", False):
+            return
+        now = time.monotonic()
+        if not force and now < self._next_context_refresh_monotonic:
+            return
+        self._next_context_refresh_monotonic = now + CONTEXT_REFRESH_SECONDS
+        from drover.server.context_writer import ContextContainerWriter
+
+        if self._context_writer is None:
+            self._context_writer = ContextContainerWriter(self.config.duckdb_path)
+        with activity("ducklake_context_refresh", kind="background"):
+            try:
+                self._context_writer.run_once(apply=True, lake_fence=exporter.fence)
+            except Exception as exc:  # noqa: BLE001 - exporter remains authoritative
+                log.warning("context container pass failed (%s)", type(exc).__name__)
+
+    def _advance_context_coverage(self, exporter, *, exported):
+        """Certify a retained source after export, then keep its normal cadence."""
+        if not getattr(self.config, "context_containers_enabled", False):
+            return
+        if exported:
+            from . import coverage
+
+            with activity("ducklake_context_recertify", kind="background"):
+                try:
+                    coverage.certify(
+                        self.config.duckdb_path,
+                        "contexts",
+                        lake_fence=exporter.fence,
+                    )
+                except LakeError as exc:
+                    # An initially missing source is produced below. Other
+                    # failures remain observable and never make an export
+                    # claim a context receipt it could not certify.
+                    if exc.code != "analytics_coverage_absent":
+                        log.warning(
+                            "context coverage recertification failed (%s)", exc.code
+                        )
+                except Exception as exc:  # noqa: BLE001 - exporter stays authoritative
+                    log.warning(
+                        "context coverage recertification failed (%s)",
+                        type(exc).__name__,
+                    )
+        self._refresh_context_source(exporter, force=False)
 
     def _checkpoint(self, exporter):
         """Advance the serving checkpoint; a failure leaves serving to the
