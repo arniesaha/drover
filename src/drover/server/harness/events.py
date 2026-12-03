@@ -15,6 +15,7 @@ NORMALIZED_EVENT_TYPES = {
     "approval_response",
     "file_change",
     "command",
+    "metadata",
     "error",
     "status",
     "handoff_marker",

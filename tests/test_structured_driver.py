@@ -28,6 +28,7 @@ def test_vocabulary_is_exact():
         "user_input",
         "tool_action",
         "tool_result",
+        "metadata",
         "approval_prompt",
         "approval_response",
         "status",

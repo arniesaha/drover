@@ -652,6 +652,15 @@ class CodexDriver:
                     payload=payload,
                 )
             ]
+        if kind == "commands_changed":
+            # Codex emits this after a completed turn when its command list is
+            # refreshed.  It is durable protocol metadata, not a new terminal
+            # or attention state.
+            return [
+                StructuredMessage(
+                    type="metadata", role="system", text=kind, payload=obj
+                )
+            ]
         if isinstance(kind, str) and ("error" in kind or "failed" in kind):
             return [
                 StructuredMessage(type="error", role="system", text=kind, payload=obj)

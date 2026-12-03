@@ -670,6 +670,16 @@ def test_parse_turn_started_is_status():
     assert message.type == "status"
 
 
+def test_parse_commands_changed_is_metadata():
+    message = _driver([]).parse_line(
+        json.dumps({"type": "commands_changed", "commands": []})
+    )[0]
+
+    assert message.type == "metadata"
+    assert message.text == "commands_changed"
+    assert message.payload == {"type": "commands_changed", "commands": []}
+
+
 def test_parse_agent_message_item_completed():
     line = json.dumps(
         {

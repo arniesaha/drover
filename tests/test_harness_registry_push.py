@@ -587,6 +587,57 @@ def test_snapshot_turn_kind_distinguishes_completion_from_question(
     assert registry.completed_turn_kinds([]) == {}
 
 
+@pytest.mark.parametrize(("is_error", "kind"), [(False, "finished"), (True, "failed")])
+def test_completed_turn_kind_ignores_later_commands_changed_metadata(
+    registry, is_error, kind
+):
+    registry.append_event(
+        session_id="sess-1",
+        event_type="status",
+        seq=205,
+        payload={
+            "type": "status",
+            "text": "turn complete",
+            "payload": {
+                "awaiting": "input",
+                "turn_complete": True,
+                "result": {"is_error": is_error},
+            },
+        },
+    )
+    registry.append_event(
+        session_id="sess-1",
+        event_type="status",
+        seq=206,
+        payload={
+            "type": "status",
+            "text": "commands_changed",
+            "payload": {
+                "subtype": "commands_changed",
+                "type": "system",
+                "commands": [],
+            },
+        },
+    )
+
+    assert registry.completed_turn_kinds(["sess-1"]) == {"sess-1": kind}
+
+
+@pytest.mark.parametrize(
+    "event_type", ["user_input", "approval_prompt", "approval_response"]
+)
+def test_completed_turn_kind_yields_to_later_typed_attention(registry, event_type):
+    registry.append_event(
+        session_id="sess-1",
+        event_type="status",
+        seq=1,
+        payload={"payload": {"turn_complete": True, "awaiting": "input"}},
+    )
+    registry.append_event(session_id="sess-1", event_type=event_type, seq=2, payload={})
+
+    assert registry.completed_turn_kinds(["sess-1"]) == {}
+
+
 def test_completed_turn_kind_reads_postgres_payload_relation(pg_control_path):
     registry = HarnessRegistry(pg_control_path)
     registry.register_host(

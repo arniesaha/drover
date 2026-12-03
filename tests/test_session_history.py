@@ -179,6 +179,43 @@ def test_running_completed_turn_is_finished_in_history_without_hiding_real_input
     assert states == {"completed-turn": "finished", "real-input": "awaiting"}
 
 
+def test_history_keeps_completed_turn_after_commands_changed_metadata(fleet):
+    registry, path = fleet
+    _session(registry, path, "completed-turn", T0, status="running")
+    registry.ingest_structured_events(
+        [
+            {
+                "event_id": "seq-205",
+                "session_id": "completed-turn",
+                "event_type": "status",
+                "seq": 205,
+                "payload": {
+                    "type": "status",
+                    "text": "turn complete",
+                    "payload": {"awaiting": "input", "turn_complete": True},
+                },
+            },
+            {
+                "event_id": "seq-206",
+                "session_id": "completed-turn",
+                "event_type": "status",
+                "seq": 206,
+                "payload": {
+                    "type": "status",
+                    "text": "commands_changed",
+                    "payload": {
+                        "subtype": "commands_changed",
+                        "type": "system",
+                        "commands": [],
+                    },
+                },
+            },
+        ]
+    )
+
+    assert _page(path)["items"][0]["state"] == "finished"
+
+
 def test_text_search_query_is_built_only_from_word_terms():
     assert (
         text_search_query("Fix   the Flaky-test") == "fix:* & the:* & flaky:* & test:*"

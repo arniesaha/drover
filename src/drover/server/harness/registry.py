@@ -3337,7 +3337,11 @@ class HarnessRegistry:
     def completed_turn_kinds(self, session_ids: list[str]) -> dict[str, str]:
         """Classify idle turns without changing the session's resumable state.
 
-        Rank lightweight event IDs first, then fetch only the winning payloads.
+        Rank lightweight event IDs first, then fetch a payload only when the
+        winning event is a status.  A later typed input or approval supersedes
+        a terminal classification.  Historical Codex ``commands_changed``
+        records were stored as status events, despite being protocol metadata;
+        keep them out of this state decision without opening their payloads.
         Callers pass only sessions currently awaiting input.
         """
         if not session_ids:
@@ -3345,18 +3349,27 @@ class HarnessRegistry:
         placeholders = ", ".join("?" for _ in session_ids)
         with self._connect() as con:
             rows = con.execute(
-                f"""SELECT session_id, event_id FROM (
-                    SELECT session_id, event_id,
+                f"""SELECT session_id, event_id, event_type FROM (
+                    SELECT session_id, event_id, event_type,
                            ROW_NUMBER() OVER (PARTITION BY session_id
                                ORDER BY COALESCE(seq, 0) DESC, created_at DESC, event_id DESC) AS rank
                     FROM harness_events
-                    WHERE event_type = 'status' AND session_id IN ({placeholders})
+                    WHERE session_id IN ({placeholders})
+                      AND event_type IN ('status', 'user_input', 'approval_prompt', 'approval_response')
+                      AND (
+                        event_type <> 'status'
+                        OR lower(COALESCE(content_preview, '')) <> 'commands_changed'
+                      )
                 ) latest WHERE rank = 1""",
                 session_ids,
             ).fetchall()
-            payloads = self._event_payloads(con, [str(row[1]) for row in rows])
+            payloads = self._event_payloads(
+                con, [str(row[1]) for row in rows if row[2] == "status"]
+            )
         kinds = {}
-        for session_id, event_id in rows:
+        for session_id, event_id, event_type in rows:
+            if event_type != "status":
+                continue
             payload = json.loads(payloads.get(str(event_id)) or "{}")
             inner = payload.get("payload", payload)
             if isinstance(inner, dict) and (
