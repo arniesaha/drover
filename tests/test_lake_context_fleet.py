@@ -1,5 +1,6 @@
 """Context/fleet selection uses only disposable catalogs and PG fixtures."""
 
+import json
 from dataclasses import replace
 
 import pytest
@@ -367,3 +368,61 @@ def test_writer_certifies_summary_containers_without_legacy_mix(
     assert (
         tools.drover_recent_contexts(duckdb_path=path)["contexts"] == recent["contexts"]
     )
+
+
+def test_writer_streams_complete_context_source_beyond_legacy_response_bound(
+    verified_lake, monkeypatch
+):
+    """The producer, rather than a helper, must publish every bounded page."""
+    from datetime import datetime, timezone
+
+    from drover.server.context_writer import ContextContainerWriter
+    from drover.server.db import control_plane_connection
+    from drover.server.lake import coverage
+    from drover.server.mcp import tools
+    from drover.server.memory_store import MemoryRepository, SessionSummary
+
+    _, path, config = verified_lake
+    stamp = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    repo = MemoryRepository(path)
+    with repo.connection() as pg:
+        for index in range(1551):
+            repo.put_summary(
+                pg,
+                SessionSummary(
+                    session_id=f"s-{index:04d}",
+                    summary_md="bounded source",
+                    generated_at=stamp,
+                ),
+            )
+    configure_analytics(path, config)
+    coverage.provision_coverage(path)
+    observed = []
+    original = MemoryRepository.final_summary_page
+
+    def page(con, *, after, limit=500):
+        result = original(con, after=after, limit=limit)
+        observed.append(len(result))
+        return result
+
+    monkeypatch.setattr(MemoryRepository, "final_summary_page", staticmethod(page))
+    result = ContextContainerWriter(path).run_once(apply=True)
+    assert result["sources"] == 1551
+    assert result["applied"] == 1551
+    assert observed == [500, 500, 500, 51, 0]
+    with control_plane_connection(path) as pg:
+        revision, payload = pg.execute(
+            "SELECT revision,payload FROM lake_coverage_sources "
+            "WHERE kind='contexts' ORDER BY source_seq DESC LIMIT 1"
+        ).fetchone()
+        assert json.loads(payload)["rows"] == 1551
+        assert (
+            pg.execute(
+                "SELECT count(*) FROM lake_context_source_rows WHERE revision=?",
+                [revision],
+            ).fetchone()[0]
+            == 1551
+        )
+    # Serving verifies the full manifest, then applies its existing public
+    # response cap. A cap must never become a truncated certificate.
+    assert len(tools.drover_recent_contexts(duckdb_path=path)["contexts"]) == 10

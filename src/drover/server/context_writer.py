@@ -57,88 +57,81 @@ def _identity(value):
     return value
 
 
+def build_container(kind, source, *, harness=None, linked=()):
+    """Build one bounded source row; callers choose their own pagination."""
+    is_session = kind == "session"
+    identity = _identity(source.session_id if is_session else source.project_key)
+    project = _identity(source.project_key)
+    owner, sep, name = (project or "").partition("/")
+    code = bool(owner and sep and name and "/" not in name)
+    stamp = _utc(source.generated_at)
+    if stamp is None:
+        raise ValueError("context source requires a generation timestamp")
+    linked = sorted({_identity(value) for value in linked})
+    if is_session:
+        linked = [identity]
+    elif source.source_session_id:
+        linked = sorted({*linked, _identity(source.source_session_id)})
+    content = redact_context_text(source.summary_md if is_session else source.brief_md)
+    label = (
+        (content or "Session activity").splitlines()[0].strip("# ")
+        if is_session
+        else project
+    )
+    return dict(
+        zip(
+            COLUMNS,
+            [
+                _key(kind, identity),
+                "code_project" if code else "general_activity",
+                redact_context_text(label, limit=160),
+                _identity(harness) if is_session else None,
+                0.95 if code else 0.5,
+                json.dumps(
+                    {
+                        "classification_basis": (
+                            "explicit_project_key" if code else "unclassified_session"
+                        ),
+                        "source": f"drover://{kind}/{identity}",
+                        "generated_at": stamp.isoformat(),
+                    },
+                    sort_keys=True,
+                ),
+                _utc(source.ended_at if is_session else source.last_activity_at)
+                or stamp,
+                redact_context_text(source.next_steps_md),
+                redact_context_text("\n".join(source.open_questions)),
+                linked,
+                [_identity(source.task_id)] if is_session and source.task_id else [],
+                owner if code else None,
+                name if code else None,
+                None,
+                content,
+                DEFAULT_CONTEXT_REDACTION_POLICY,
+                stamp,
+                stamp,
+            ],
+        )
+    )
+
+
 def build_containers(summaries, briefs, *, harnesses=None):
-    """Deterministic, conservative classification; no raw prompts or transcripts."""
+    """Legacy bounded compatibility builder; DuckLake streams the same rows."""
     harnesses = harnesses or {}
-    result = []
-    for kind, sources in (("session", summaries), ("project", briefs)):
-        for source in sources:
-            is_session = kind == "session"
-            identity = _identity(
-                source.session_id if is_session else source.project_key
-            )
-            project = _identity(source.project_key)
-            owner, sep, name = (project or "").partition("/")
-            code = bool(owner and sep and name and "/" not in name)
-            stamp = _utc(source.generated_at)
-            if stamp is None:
-                raise ValueError("context source requires a generation timestamp")
-            linked = (
-                [identity]
-                if is_session
-                else [s.session_id for s in summaries if s.project_key == project]
-            )
-            if (
-                not is_session
-                and source.source_session_id
-                and source.source_session_id not in linked
-            ):
-                linked.append(_identity(source.source_session_id))
-            content = redact_context_text(
-                source.summary_md if is_session else source.brief_md
-            )
-            label = (
-                (content or "Session activity").splitlines()[0].strip("# ")
-                if is_session
-                else project
-            )
-            result.append(
-                dict(
-                    zip(
-                        COLUMNS,
-                        [
-                            _key(kind, identity),
-                            "code_project" if code else "general_activity",
-                            redact_context_text(label, limit=160),
-                            _identity(harnesses.get(identity)) if is_session else None,
-                            0.95 if code else 0.5,
-                            json.dumps(
-                                {
-                                    "classification_basis": (
-                                        "explicit_project_key"
-                                        if code
-                                        else "unclassified_session"
-                                    ),
-                                    "source": f"drover://{kind}/{identity}",
-                                    "generated_at": stamp.isoformat(),
-                                },
-                                sort_keys=True,
-                            ),
-                            _utc(
-                                source.ended_at
-                                if is_session
-                                else source.last_activity_at
-                            )
-                            or stamp,
-                            redact_context_text(source.next_steps_md),
-                            redact_context_text("\n".join(source.open_questions)),
-                            sorted(linked),
-                            (
-                                [_identity(source.task_id)]
-                                if is_session and source.task_id
-                                else []
-                            ),
-                            owner if code else None,
-                            name if code else None,
-                            None,
-                            content,
-                            DEFAULT_CONTEXT_REDACTION_POLICY,
-                            stamp,
-                            stamp,
-                        ],
-                    )
-                )
-            )
+    result = [
+        build_container("session", summary, harness=harnesses.get(summary.session_id))
+        for summary in summaries
+    ]
+    result.extend(
+        build_container(
+            "project",
+            brief,
+            linked=[
+                s.session_id for s in summaries if s.project_key == brief.project_key
+            ],
+        )
+        for brief in briefs
+    )
     return result
 
 
@@ -199,8 +192,8 @@ class ContextContainerWriter:
         repo = MemoryRepository(self.path)
         # ``max_containers`` remains the compatibility-store bound.  DuckLake
         # coverage has its own paged, certified source representation.
-        summaries = repo.recent_summaries(limit=100_000)
-        briefs = repo.briefs(limit=100_000)
+        summaries = repo.recent_summaries(limit=self.max_containers + 1)
+        briefs = repo.briefs(limit=self.max_containers + 1)
         with control_plane_connection(self.path) as pg:
             rows = pg.execute(
                 "SELECT session_id, native_session_id, harness FROM harness_sessions WHERE session_id = ANY(?) OR native_session_id = ANY(?)",
@@ -216,9 +209,9 @@ class ContextContainerWriter:
     def run_once(self, *, apply=False):
         from drover.server.lake.serving import selected_config
 
-        proposed = self._sources()
         if selected_config(self.path).backend == "ducklake":
-            return self._lake(proposed, apply=apply)
+            return self._lake(apply=apply)
+        proposed = self._sources()
         if not self.path.is_file():
             if apply:
                 raise ValueError(
@@ -280,70 +273,140 @@ class ContextContainerWriter:
                 changes.append(row)
         return changes, stats
 
-    def _lake(self, proposed, *, apply):
+    def _lake_pages(self, pg, legacy_rows):
+        """Yield bounded pages directly from one caller-owned PG snapshot."""
+        if legacy_rows:
+            for index in range(0, len(legacy_rows), 500):
+                yield legacy_rows[index : index + 500]
+        after = None
+        while True:
+            summaries = MemoryRepository.final_summary_page(pg, after=after)
+            if not summaries:
+                break
+            after = summaries[-1].session_id
+            ids = [summary.session_id for summary in summaries]
+            harnesses = {}
+            for session_id, native_id, harness in pg.execute(
+                "SELECT session_id,native_session_id,harness FROM harness_sessions "
+                "WHERE session_id=ANY(?) OR native_session_id=ANY(?)",
+                [ids, ids],
+            ).fetchall():
+                harnesses[session_id] = harness
+                if native_id:
+                    harnesses[native_id] = harness
+            yield [
+                build_container(
+                    "session", summary, harness=harnesses.get(summary.session_id)
+                )
+                for summary in summaries
+            ]
+        after = None
+        while True:
+            briefs = MemoryRepository.project_brief_page(pg, after=after)
+            if not briefs:
+                break
+            after = briefs[-1].project_key
+            page = []
+            for brief in briefs:
+                page.append(
+                    build_container(
+                        "project",
+                        brief,
+                        linked=MemoryRepository.project_summary_ids(
+                            pg, brief.project_key
+                        ),
+                    )
+                )
+            yield page
+
+    def _lake(self, *, apply):
         from drover.server.lake import coverage
         from drover.server.lake.runtime import LakeError
         from drover.server.lake.serving import _SELECTION_LOCK
         from drover.server.lake.task_projection import projection_fence
 
-        # Use the authoritative source, never a legacy table or serving fallback.
+        # One repeatable-read transaction owns every producer read, staged row,
+        # manifest, and receipt.  The source is streamed in <=500-row pages.
         with _SELECTION_LOCK, projection_fence(self.path) as pg:
-            source = None
-            if pg.execute("SELECT to_regclass('lake_coverage_sources')").fetchone()[0]:
-                try:
-                    source = coverage._source(pg, "contexts")
-                except LakeError as exc:
-                    if exc.code != "analytics_coverage_absent":
-                        raise
-            if source and isinstance(source[4], dict):
-                existing = {
-                    row["context_id"]: row
-                    for row in coverage._context_rows(
-                        pg, source[0], source[4], collect=True
-                    )
+            pg.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            try:
+                observed_at = pg.execute("SELECT transaction_timestamp()").fetchone()[0]
+                source = None
+                if pg.execute("SELECT to_regclass('lake_coverage_sources')").fetchone()[
+                    0
+                ]:
+                    try:
+                        source = coverage._source(pg, "contexts")
+                    except LakeError as exc:
+                        if exc.code != "analytics_coverage_absent":
+                            raise
+                legacy_rows = (
+                    source[4] if source and isinstance(source[4], list) else []
+                )
+                retain_revision = (
+                    source[0] if source and isinstance(source[4], dict) else None
+                )
+                stats = {"sources": 0, "created": 0, "updated": 0, "unchanged": 0}
+
+                def merge(row, previous):
+                    stats["sources"] += 1
+                    merged = _apply_policy(row, previous)
+                    if previous is None:
+                        stats["created"] += 1
+                    elif _same(merged, previous):
+                        stats["unchanged"] += 1
+                    else:
+                        stats["updated"] += 1
+                    return merged
+
+                if not apply:
+                    for page in self._lake_pages(pg, legacy_rows):
+                        for row in page:
+                            previous = None
+                            if retain_revision:
+                                encoded = pg.execute(
+                                    "SELECT payload FROM lake_context_source_rows "
+                                    "WHERE revision=? AND context_id=?",
+                                    [retain_revision, row["context_id"]],
+                                ).fetchone()
+                                previous = json.loads(encoded[0]) if encoded else None
+                            elif source:
+                                previous = next(
+                                    (
+                                        item
+                                        for item in legacy_rows
+                                        if item["context_id"] == row["context_id"]
+                                    ),
+                                    None,
+                                )
+                            merge(row, previous)
+                    pg.execute("ROLLBACK")
+                    return {
+                        "mode": "dry-run",
+                        **stats,
+                        "applied": 0,
+                    }
+                revision = coverage.publish_context_source(
+                    self.path,
+                    self._lake_pages(pg, legacy_rows),
+                    publisher="context-container-worker",
+                    watermark="repeatable-read-context-source",
+                    observed_at=observed_at,
+                    retain_revision=retain_revision,
+                    merge_row=merge,
+                    _pg=pg,
+                )
+                coverage.certify(self.path, "contexts", _pg=pg, _transaction=False)
+                pg.execute("COMMIT")
+                return {
+                    "mode": "apply",
+                    **stats,
+                    "source_revision": revision,
+                    "applied": stats["created"] + stats["updated"],
                 }
-            else:
-                existing = {r["context_id"]: r for r in source[4]} if source else {}
-            changes, stats = self._changes(proposed, existing)
-            rows = {**existing, **{r["context_id"]: r for r in changes}}
-            payload = list(rows.values())
-            if apply:
-                now = datetime.now(timezone.utc)
-                # Refresh the observation even when data is unchanged; retain
-                # source generation times in rows and the content hash watermark.
-                if len(payload) > coverage.MAX_ROWS:
-                    payload.sort(key=lambda row: row["context_id"])
-                    manifest_watermark = coverage._hash(
-                        [row["context_id"] for row in payload]
-                    )
-                    coverage.publish_context_source(
-                        self.path,
-                        [
-                            payload[index : index + 500]
-                            for index in range(0, len(payload), 500)
-                        ],
-                        publisher="context-container-worker",
-                        watermark=manifest_watermark,
-                        observed_at=now,
-                        _pg=pg,
-                    )
-                else:
-                    payload = coverage._contexts(payload)
-                    coverage.publish_source(
-                        self.path,
-                        "contexts",
-                        payload,
-                        publisher="context-container-worker",
-                        watermark=coverage._hash(payload),
-                        observed_at=now,
-                        _pg=pg,
-                    )
-                coverage.certify(self.path, "contexts", _pg=pg)
-            return {
-                "mode": "apply" if apply else "dry-run",
-                **stats,
-                "applied": len(changes) if apply else 0,
-            }
+            except BaseException:
+                pg.execute("ROLLBACK")
+                raise
 
 
 class ContextContainerWorker:

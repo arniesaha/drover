@@ -469,6 +469,48 @@ class MemoryRepository:
             for row in rows
         ]
 
+    @staticmethod
+    def final_summary_page(con, *, after: str | None, limit: int = 500):
+        """Keyset page for a caller-owned repeatable-read publication snapshot."""
+        if not 1 <= limit <= 500:
+            raise ValueError("summary page limit must be between 1 and 500")
+        rows = con.execute(
+            f"""SELECT {_SUMMARY_COLUMNS} FROM session_memory
+                 WHERE phase='final' AND {CANONICAL_MEMORY}
+                   AND (CAST(? AS TEXT) IS NULL OR session_id COLLATE \"C\">?)
+                 ORDER BY session_id COLLATE \"C\" LIMIT ?""",
+            [after, after, limit],
+        ).fetchall()
+        return [_summary_from_row(row) for row in rows]
+
+    @staticmethod
+    def project_brief_page(con, *, after: str | None, limit: int = 500):
+        if not 1 <= limit <= 500:
+            raise ValueError("brief page limit must be between 1 and 500")
+        rows = con.execute(
+            f"""SELECT {_BRIEF_COLUMNS} FROM project_briefs
+                 WHERE (CAST(? AS TEXT) IS NULL OR project_key COLLATE \"C\">?)
+                 ORDER BY project_key COLLATE \"C\" LIMIT ?""",
+            [after, after, limit],
+        ).fetchall()
+        return [
+            ProjectBrief(*row[:5], tuple(row[5] or ()), tuple(row[6] or ()), *row[7:])
+            for row in rows
+        ]
+
+    @staticmethod
+    def project_summary_ids(con, project_key: str, *, limit: int = 1000):
+        """Linked IDs are evidence, so reject rather than truncate an oversize brief."""
+        rows = con.execute(
+            f"""SELECT session_id FROM session_memory WHERE phase='final'
+                 AND {CANONICAL_MEMORY} AND project_key=?
+                 ORDER BY session_id COLLATE \"C\" LIMIT ?""",
+            [project_key, limit + 1],
+        ).fetchall()
+        if len(rows) > limit:
+            raise ValueError("project context linked-session bound exceeded")
+        return [row[0] for row in rows]
+
     def counts(self, *, con=None) -> dict[str, int]:
         """Row counts for audits: summaries, recaps, briefs, ready bundles."""
         if con is None:
