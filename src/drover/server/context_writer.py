@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import threading
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -206,11 +207,11 @@ class ContextContainerWriter:
                 harnesses[native_id] = harness
         return build_containers(summaries, briefs, harnesses=harnesses)
 
-    def run_once(self, *, apply=False):
+    def run_once(self, *, apply=False, lake_fence=None):
         from drover.server.lake.serving import selected_config
 
         if selected_config(self.path).backend == "ducklake":
-            return self._lake(apply=apply)
+            return self._lake(apply=apply, lake_fence=lake_fence)
         proposed = self._sources()
         if not self.path.is_file():
             if apply:
@@ -316,15 +317,19 @@ class ContextContainerWriter:
                 )
             yield page
 
-    def _lake(self, *, apply):
+    def _lake(self, *, apply, lake_fence=None):
         from drover.server.lake import coverage
         from drover.server.lake.runtime import LakeError
         from drover.server.lake.serving import _SELECTION_LOCK
-        from drover.server.lake.task_projection import projection_fence
+        from drover.server.lake.task_projection import _lake_fence, projection_fence
 
         # One repeatable-read transaction owns every producer read, staged row,
         # manifest, and receipt.  The source is streamed in <=500-row pages.
-        with _SELECTION_LOCK, projection_fence(self.path) as pg:
+        # Publication and certification share the exporter's checked owner
+        # fence.  The compatibility worker still obtains its own fence for a
+        # real apply; dry-runs only inspect the bounded control snapshot.
+        owner = _lake_fence(self.path, lake_fence) if apply else nullcontext(None)
+        with _SELECTION_LOCK, projection_fence(self.path) as pg, owner as fence:
             pg.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             try:
                 observed_at = pg.execute("SELECT transaction_timestamp()").fetchone()[0]
@@ -394,7 +399,13 @@ class ContextContainerWriter:
                     merge_row=merge,
                     _pg=pg,
                 )
-                coverage.certify(self.path, "contexts", _pg=pg, _transaction=False)
+                coverage.certify(
+                    self.path,
+                    "contexts",
+                    _pg=pg,
+                    _transaction=False,
+                    lake_fence=fence,
+                )
                 pg.execute("COMMIT")
                 return {
                     "mode": "apply",

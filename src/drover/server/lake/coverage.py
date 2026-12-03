@@ -455,13 +455,16 @@ def _before_receipt(pg):
     """Fault-injection boundary before the immutable completion receipt."""
 
 
-def certify(path, kind, *, _pg=None, _transaction=True):
+def certify(path, kind, *, _pg=None, _transaction=True, lake_fence=None):
     if kind not in ("contexts", "native"):
         raise LakeError("analytics_coverage_source_invalid")
     with (
         _SELECTION_LOCK,
         nullcontext(_pg) if _pg is not None else projection_fence(path) as pg,
-        _lake_fence(path, None) as fence,
+        # The long-lived exporter is the sole DuckLake mutation owner.  A
+        # producer running in that lifecycle must reuse its checked fence,
+        # rather than contend for a second one while the exporter is healthy.
+        _lake_fence(path, lake_fence) as fence,
     ):
         binding, _ = _capture(path)
         source = _source(pg, kind)

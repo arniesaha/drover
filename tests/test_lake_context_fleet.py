@@ -457,6 +457,98 @@ def test_writer_streams_complete_context_source_beyond_legacy_response_bound(
     assert source_reads and all("LIMIT 500" in sql for sql in source_reads)
 
 
+def test_exporter_lifecycle_certifies_complete_contexts_with_its_owner_fence(
+    verified_lake, monkeypatch
+):
+    """The live exporter owns the only mutation fence for DuckLake contexts."""
+    import hashlib
+    import threading
+    from datetime import datetime, timezone
+
+    from memory_helpers import put_summary
+    from test_lake_exporter import seed
+
+    from drover.config import default_config
+    from drover.server.context_writer import ContextContainerWriter
+    from drover.server.db import control_plane_connection
+    from drover.server.lake import coverage
+    from drover.server.lake.exporter import LakeOutboxExporter, provision_exporter
+    from drover.server.lake.lifecycle import ExporterLifecycle
+    from drover.server.lake.rebuild import verify
+    from drover.server.lake.runtime import LakeError
+
+    spec, path, config = verified_lake
+    stamp = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    for index in range(1551):
+        put_summary(
+            path,
+            f"exporter-context-{index:04d}",
+            summary_md="bounded exporter context",
+            generated_at=stamp,
+        )
+    provision_exporter(spec)
+    verify(spec)
+    config = replace(
+        config,
+        verification_sha256=hashlib.sha256(
+            (spec.data_root / "verification/serving-proof.json").read_bytes()
+        ).hexdigest(),
+    )
+    configure_analytics(path, config)
+    coverage.provision_coverage(path)
+    runtime = replace(
+        default_config(),
+        duckdb_path=path,
+        analytics=config,
+        context_containers_enabled=True,
+    )
+    lifecycle = ExporterLifecycle(runtime)
+    writer = ContextContainerWriter(path)
+    with LakeOutboxExporter(control_path=path, spec=spec) as exporter:
+        # This is the former live failure: a second owner cannot certify while
+        # the exporter holds the catalog mutation fence.
+        with pytest.raises(LakeError, match="lake_mutation_fenced"):
+            writer.run_once(apply=True)
+
+    # A real control event advances the lake binding.  The actual lifecycle
+    # creates the source at startup, exports that event, then recertifies the
+    # retained source without a manual writer or certify call in this test.
+    seed(path, count=1)
+    original = lifecycle._export_batch
+
+    def one_batch(exporter):
+        result = original(exporter)
+        lifecycle._stop.set()
+        return result
+
+    monkeypatch.setattr(lifecycle, "_export_batch", one_batch)
+    lifecycle._run(threading.Event())
+    assert lifecycle._error is None
+    with control_plane_connection(path) as pg:
+        revision, payload = pg.execute(
+            "SELECT revision,payload FROM lake_coverage_sources "
+            "WHERE kind='contexts' ORDER BY source_seq DESC LIMIT 1"
+        ).fetchone()
+        assert json.loads(payload)["rows"] == 1551
+        assert (
+            pg.execute(
+                "SELECT count(*) FROM lake_context_source_rows WHERE revision=?",
+                [revision],
+            ).fetchone()[0]
+            == 1551
+        )
+        generations = pg.execute(
+            "SELECT count(*) FROM lake_coverage_generations WHERE kind='contexts'"
+        ).fetchone()[0]
+        assert generations == 2
+        assert (
+            pg.execute(
+                "SELECT count(*) FROM lake_coverage_sources WHERE kind='contexts'"
+            ).fetchone()[0]
+            == 1
+        )
+
+
 def test_writer_rejects_tampered_retained_context_source(verified_lake):
     from datetime import datetime, timezone
 

@@ -75,6 +75,52 @@ def test_control_freshness_idle_and_unacked(pg_control_path):
     assert health["state"] == "stalled"
 
 
+def test_exporter_context_refresh_reuses_owner_fence_without_republishing(monkeypatch):
+    """Exports recertify a source; the 60-second cadence republishes it."""
+    config = SimpleNamespace(
+        duckdb_path="control-path", context_containers_enabled=True
+    )
+    worker = lifecycle.ExporterLifecycle(config)
+    fence = object()
+    owner = SimpleNamespace(fence=fence)
+    calls = []
+
+    class Writer:
+        def __init__(self, path):
+            assert path == "control-path"
+
+        def run_once(self, **kwargs):
+            calls.append(kwargs)
+
+    import drover.server.context_writer as context_writer
+
+    monkeypatch.setattr(context_writer, "ContextContainerWriter", Writer)
+    certified = []
+    from drover.server.lake import coverage
+
+    monkeypatch.setattr(
+        coverage,
+        "certify",
+        lambda path, kind, **kwargs: certified.append((path, kind, kwargs)),
+    )
+    worker._refresh_context_source(owner, force=True)
+    worker._advance_context_coverage(owner, exported=True)
+    worker._advance_context_coverage(owner, exported=False)
+
+    # The post-export call produces a new generation from the retained source,
+    # without appending a second source revision inside the cadence window.
+    assert calls == [{"apply": True, "lake_fence": fence}]
+    assert certified == [("control-path", "contexts", {"lake_fence": fence})]
+
+    # Default opt-out leaves both publication and certification untouched.
+    disabled = lifecycle.ExporterLifecycle(
+        SimpleNamespace(duckdb_path="control-path", context_containers_enabled=False)
+    )
+    disabled._advance_context_coverage(owner, exported=True)
+    assert calls == [{"apply": True, "lake_fence": fence}]
+    assert certified == [("control-path", "contexts", {"lake_fence": fence})]
+
+
 def test_exhausted_exporter_retries_on_backoff_and_resets_on_success(monkeypatch):
     worker = lifecycle.ExporterLifecycle(SimpleNamespace())
     worker._started = True
