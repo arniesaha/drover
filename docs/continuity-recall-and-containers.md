@@ -99,9 +99,28 @@ resuming. DuckLake byte limits are checked before redaction.
 Compatibility mode uses the existing `context_containers` table. DuckLake mode
 publishes and certifies an authoritative source revision through the coverage
 APIs, under the projection fence. It does not import the compatibility table or
-bypass verification. Each pass refreshes the publication observation and
-certificate while retaining source timestamps and a content-hash watermark.
-A failed certificate leaves coverage explicitly unavailable.
+bypass verification. Version 1 remains a bounded compatibility payload. Version
+2 stores append-only context-source rows plus a small complete manifest: row
+count, an ordered digest of normalized rows, and the source snapshot observation.
+The manifest describes a complete source *as of that PostgreSQL snapshot*; it
+does not claim that later mutable source state is included.
+
+The DuckLake writer owns one PostgreSQL repeatable-read transaction before it
+reads summaries, briefs, session identities, or prior policy rows. It keyset
+reads and writes at most 500 rows and 1 MiB per page, preserves retained
+contexts, restrictive or unknown policies, creation times, and source-generation
+timestamps, then certifies the complete ordered manifest. A source observation
+and certification time are publication facts; neither replaces a row's source
+generation timestamp. Watermark labels are publisher labels and need not be a
+content hash: the manifest digest is the content proof.
+
+Responses remain bounded to 1,000 rows and 1 MiB, while source pages remain
+bounded to 500 rows and 1 MiB. A per-source byte oversize fails closed instead
+of raising a cap or truncating evidence. Current rows and a retained v2 source
+are validated against the recorded manifest before reuse. Duplicate fresh input
+is rejected; retained rows are copied only after fresh rows are accepted. A
+snapshot, source, or receipt mismatch is unavailable, with no older healthy
+fallback. A failed certificate leaves coverage explicitly unavailable.
 
 The four context tools use these rows directly: `drover_recent_contexts` lists
 containers, `drover_context_brief` selects one by ID or label, `drover_open_loops`
@@ -146,9 +165,16 @@ proof tables or silently repair an invalid selection. A separate CLI process
 cannot open a compatibility catalog held by the running server; use an offline
 maintenance window for compatibility-mode apply.
 
-The default combined source/container bound is 1,000. `--max-containers` can raise
-the compatibility-mode backfill bound. DuckLake publication still enforces its
-existing 1,000-row and 1 MiB snapshot limits. Oversized snapshots are rejected,
-never silently truncated. The worker logs a failed pass and retries on its next
-interval. Production enablement, production backfill, larger publication
-protocols, profile generation, and UI changes are outside this change.
+`--max-containers` affects only the compatibility-mode backfill bound. DuckLake
+complete-source publication is not capped at one response; its page and response
+bounds above still apply. Provisioning remains an explicit, additive operator
+operation through `drover.server.lake.coverage.provision_coverage(path)`; neither
+the writer nor a new convenience CLI auto-provisions tables or indexes.
+
+Before any live provision, an operator must use the effective service
+configuration and complete a coherent verified backup, strict restore, and
+candidate/old compatibility rehearsal. The worker remains opt-in and disabled by
+default; when enabled its existing pass is 60 seconds. DuckLake selection, proof,
+and principal checks remain required. A source commit neither enables production,
+certifies live coverage, nor installs a runtime. Live recall acceptance and
+snapshot freshness remain separate operational checks.
