@@ -39,6 +39,23 @@ including busy, timeout, and error envelopes. Selected DuckLake failures never
 fall back to a legacy catalog. Row, text, response-byte, and five-second admission
 limits remain in `server/mcp/contract.py`.
 
+## Repository-scoped recall
+
+With selected DuckLake, repository recall accepts a final summary when that
+specific session has repository evidence in the canonical daily activity
+rollup, or when its final summary carries the exact `owner/name` project key.
+A shared task identifier by itself is not repository attribution: other
+unkeyed summaries on that task stay out of repository-scoped recent-session,
+handoff, and brief-freshness results. This keeps an explicitly keyed sibling
+visible while preventing task-level metadata from importing unrelated work into
+a project result.
+
+DuckLake project-brief freshness uses the same bounded daily repository rollup
+and native-alias rule as recent sessions. It does not scan the full event
+history just to decide whether a stored brief is stale. A missing or unavailable
+rollup remains unavailable under the existing five-second read contract; it is
+not evidence that a brief is current.
+
 ## Container producer
 
 The hub worker reads canonical final session summaries and project briefs from
