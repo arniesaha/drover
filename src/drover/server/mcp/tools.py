@@ -377,7 +377,8 @@ def _repo_summaries(
                 GROUP BY session_id ORDER BY max(last_event_at) DESC LIMIT ?""",
                 [owner, name, _RECALL_SCOPE_LIMIT],
             ).fetchall()
-            found = repo.summaries(row[0] for row in rows)
+            direct_session_ids = {str(row[0]) for row in rows if row[0]}
+            found = repo.summaries(direct_session_ids)
             tasks = {s.task_id for s in found.values() if s.task_id}
         else:
             rows = con.execute(
@@ -386,11 +387,19 @@ def _repo_summaries(
                 GROUP BY session_id,task_id ORDER BY max(timestamp) DESC LIMIT ?""",
                 [owner, name, branch, _RECALL_SCOPE_LIMIT],
             ).fetchall()
-            found = repo.summaries(row[0] for row in rows if row[0])
+            direct_session_ids = {str(row[0]) for row in rows if row[0]}
+            found = repo.summaries(direct_session_ids)
             tasks = {row[1] for row in rows if row[1]}
         for task in tasks:
             for summary in repo.recent_summaries(task_id=task, limit=limit):
-                found[summary.session_id] = summary
+                # A task can carry summaries from several repository scopes.
+                # Its membership is not repository evidence for every sibling:
+                # retain the directly attributed session or an independently
+                # stamped project key, and reject unknown siblings.
+                if summary.session_id in direct_session_ids or summary.project_key == (
+                    f"{owner}/{name}"
+                ):
+                    found[summary.session_id] = summary
         if branch is None:
             for summary in repo.recent_summaries(
                 project_key=f"{owner}/{name}", limit=limit
@@ -929,7 +938,12 @@ def drover_project_brief(
 
         if selected_config(duckdb_path).backend == "ducklake":
             task_latest = con.execute(
-                "SELECT max(timestamp) FROM agent_events WHERE repo_owner=? AND repo_name=?",
+                """SELECT max(last_event_at) FROM lake.activity_daily d
+                WHERE repo_owner=? AND repo_name=?
+                  AND (source='control' OR NOT EXISTS (
+                    SELECT 1 FROM memory_session_identity m
+                    WHERE d.session_id IN (m.harness_session_id,m.native_session_id)
+                      AND m.native_session_id IS DISTINCT FROM m.harness_session_id))""",
                 [owner, name],
             ).fetchone()
         else:

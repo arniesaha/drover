@@ -567,6 +567,83 @@ def test_recent_sessions_is_one_lake_child_over_the_daily_rollup(
     assert len(seen) == 1 and "lake.activity_daily" in seen[0]
 
 
+def test_recent_sessions_does_not_expand_unknown_shared_task_siblings(verified_lake):
+    """Task membership cannot attribute an otherwise unknown session to a repo."""
+    from datetime import datetime, timedelta, timezone
+
+    from memory_helpers import put_summary
+
+    from drover.server.lake.serving import configure_analytics
+    from drover.server.mcp import tools
+
+    _, path, config = verified_lake
+    configure_analytics(path, config)
+    stamp = datetime(2026, 10, 1, 3, tzinfo=timezone.utc)
+    # ``s`` is the fixture's only session with daily evidence for o/r.  The
+    # unrelated sibling shares its task but has neither a project key nor
+    # session-level repository evidence.
+    put_summary(path, "s", task_id="shared", ended_at=stamp)
+    put_summary(
+        path,
+        "unrelated",
+        task_id="shared",
+        ended_at=stamp + timedelta(minutes=2),
+    )
+    # A sibling with explicit independent project attribution remains visible.
+    put_summary(
+        path,
+        "explicit-project",
+        task_id="shared",
+        project_key="o/r",
+        ended_at=stamp + timedelta(minutes=1),
+    )
+
+    recent = tools.drover_recent_sessions(duckdb_path=path, project_key="o/r")
+
+    assert [row["session_id"] for row in recent["sessions"]] == [
+        "explicit-project",
+        "s",
+    ]
+
+
+def test_project_brief_freshness_uses_daily_repository_rollup(
+    verified_lake, monkeypatch
+):
+    """Freshness must not rescan the full event history under the MCP cap."""
+    from datetime import datetime, timezone
+
+    from memory_helpers import put_brief, put_summary
+
+    from drover.server.lake import serving
+    from drover.server.lake.serving import configure_analytics
+    from drover.server.mcp import tools
+
+    _, path, config = verified_lake
+    configure_analytics(path, config)
+    put_summary(path, "s", project_key="o/r")
+    put_brief(
+        path,
+        "o/r",
+        generated_at=datetime(2026, 10, 1, tzinfo=timezone.utc),
+        last_activity_at=datetime(2026, 10, 1, tzinfo=timezone.utc),
+    )
+    statements = []
+    real = serving.query
+
+    def counted(spec, sql, *args, **kwargs):
+        statements.append(sql)
+        return real(spec, sql, *args, **kwargs)
+
+    monkeypatch.setattr(serving, "query", counted)
+
+    brief = tools.drover_project_brief(duckdb_path=path, project_key="o/r")
+
+    assert brief["stale"] is True
+    assert any("lake.activity_daily" in sql for sql in statements)
+    assert any("memory_session_identity" in sql for sql in statements)
+    assert not any("FROM agent_events WHERE repo_owner" in sql for sql in statements)
+
+
 def test_recent_sessions_without_memory_still_fails_closed(verified_lake, monkeypatch):
     from drover.server.mcp import tools
 
