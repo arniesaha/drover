@@ -409,6 +409,55 @@ final class AccessibilityJourneyUITests: XCTestCase {
     }
 
     @MainActor
+    func testAnalyticsUnavailableExplainsItAtAccessibilityXXXL() {
+        checkAnalyticsUnavailable(dark: false)
+    }
+
+    @MainActor
+    func testAnalyticsUnavailableExplainsItAtAccessibilityXXXLInDarkMode() {
+        checkAnalyticsUnavailable(dark: true)
+    }
+
+    @MainActor
+    private func checkAnalyticsUnavailable(dark: Bool) {
+        let app = coreJourneyApp()
+        if dark { app.launchArguments += ["-drover.appearance", "dark"] }
+        app.launch()
+
+        // Wait for the first real root snapshot before selecting Analytics:
+        // this fixture deliberately models an older server with no Cockpit.
+        let fleet = app.scrollViews["fleet-list"]
+        XCTAssertTrue(fleet.waitForExistence(timeout: timeout))
+        let analytics = app.tabBars.buttons["Analytics"]
+        XCTAssertTrue(analytics.waitForExistence(timeout: timeout))
+        analytics.tap()
+
+        let unavailable = app.descendants(matching: .any)["analytics-unavailable"]
+        XCTAssertTrue(unavailable.waitForExistence(timeout: timeout))
+        XCTAssertTrue(unavailable.label.contains("Analytics unavailable"))
+        XCTAssertTrue(unavailable.label.contains(
+            "This server isn’t reporting analytics. You can still view sessions and control work from Home."
+        ))
+        XCTAssertFalse(app.descendants(matching: .any)["analytics-loading"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["analytics-drover-observed"].exists)
+        XCTAssertFalse(app.buttons["7 days"].firstMatch.isEnabled)
+        XCTAssertFalse(app.buttons["Filters"].firstMatch.isEnabled)
+
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = dark ? "Analytics unavailable dark XXXL" : "Analytics unavailable light XXXL"
+        capture.lifetime = .keepAlways
+        add(capture)
+
+        app.tabBars.buttons["Home"].tap()
+        XCTAssertTrue(fleet.waitForExistence(timeout: timeout))
+        openFixtureChat(in: app)
+        let back = app.navigationBars.buttons.firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: timeout))
+        back.tap()
+        XCTAssertTrue(fleet.waitForExistence(timeout: timeout))
+    }
+
+    @MainActor
     private func checkCoreJourneyPrimaryNavigation(in app: XCUIApplication, capturePrefix: String) {
 
         let fleet = app.scrollViews["fleet-list"]
