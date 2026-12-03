@@ -6,6 +6,7 @@ own publication complete. Certification derives usage under the bound identities
 """
 
 import hashlib
+import heapq
 import json
 import math
 from contextlib import contextmanager, nullcontext
@@ -67,6 +68,17 @@ def provision_coverage(path):
             pg.execute(
                 "CREATE INDEX IF NOT EXISTS lake_coverage_generation_head ON lake_coverage_generations(kind,receipt_seq DESC)"
             )
+            # Context revisions can outgrow a single MCP response.  These rows
+            # are deliberately created only by this explicit operator API;
+            # serving and the writer never create proof tables opportunistically.
+            pg.execute("""CREATE TABLE IF NOT EXISTS lake_context_source_rows (
+                revision UUID NOT NULL REFERENCES lake_coverage_sources(revision)
+                    DEFERRABLE INITIALLY DEFERRED,
+                context_id TEXT NOT NULL, payload TEXT NOT NULL,
+                PRIMARY KEY(revision,context_id))""")
+            pg.execute(
+                'CREATE INDEX IF NOT EXISTS lake_context_source_rows_page ON lake_context_source_rows(revision,context_id COLLATE "C")'
+            )
             pg.execute("COMMIT")
         except BaseException:
             pg.execute("ROLLBACK")
@@ -117,6 +129,242 @@ def _contexts(rows):
                     raise LakeError("analytics_context_source_invalid")
         result.append(item)
     return bounded(result)
+
+
+def _context_row(row):
+    """Validate one row without turning a complete source into one list."""
+    return _contexts([row])[0]
+
+
+def _context_manifest(count, digest, observed_at):
+    if (
+        type(count) is not int
+        or count < 0
+        or not isinstance(digest, str)
+        or len(digest) != 64
+        or any(char not in "0123456789abcdef" for char in digest)
+        or not isinstance(observed_at, datetime)
+        or observed_at.tzinfo is None
+    ):
+        raise LakeError("analytics_context_source_invalid")
+    return {
+        "version": 2,
+        "rows": count,
+        "sha256": digest,
+        # This is the producer's repeatable-read observation, not a claim that
+        # later source writes were included.
+        "snapshot_observed_at": observed_at.isoformat(),
+    }
+
+
+def _is_context_manifest(payload):
+    if not isinstance(payload, dict) or set(payload) != {
+        "version",
+        "rows",
+        "sha256",
+        "snapshot_observed_at",
+    }:
+        return False
+    try:
+        _context_manifest(
+            payload["rows"],
+            payload["sha256"],
+            datetime.fromisoformat(payload["snapshot_observed_at"]),
+        )
+    except (TypeError, ValueError, LakeError):
+        return False
+    return payload["version"] == 2
+
+
+def _context_page(rows):
+    rows = [_context_row(row) for row in rows]
+    if len(rows) > 500 or len(_encoded(rows).encode()) > MAX_BYTES:
+        raise LakeError("analytics_context_source_page_limit")
+    return rows
+
+
+def _stored_context_page(pg, revision, after, *, error):
+    """One real SQL keyset page; control connections buffer ordinary cursors."""
+    params = [revision, after, after]
+    size = pg.execute(
+        """SELECT coalesce(sum(octet_length(context_id)+octet_length(payload)),0)
+           FROM (SELECT context_id,payload FROM lake_context_source_rows
+           WHERE revision=? AND (CAST(? AS TEXT) IS NULL OR context_id COLLATE "C">?)
+           ORDER BY context_id COLLATE "C" LIMIT 500) page""",
+        params,
+    ).fetchone()[0]
+    if size > MAX_BYTES:
+        raise LakeError(error)
+    return pg.execute(
+        """SELECT context_id,payload FROM lake_context_source_rows
+           WHERE revision=? AND (CAST(? AS TEXT) IS NULL OR context_id COLLATE "C">?)
+           ORDER BY context_id COLLATE "C" LIMIT 500""",
+        params,
+    ).fetchall()
+
+
+def publish_context_source(
+    path,
+    pages,
+    *,
+    publisher,
+    watermark,
+    observed_at,
+    retain_revision=None,
+    retain_rows=None,
+    merge_row=None,
+    _pg=None,
+):
+    """Publish one complete, paged context source revision.
+
+    The producer owns the repeatable-read source snapshot.  Each page is
+    bounded independently; the immutable source manifest commits only after
+    every normalized row has been written.
+    """
+    if (
+        any(
+            not isinstance(value, str) or not value or len(value.encode()) > 4096
+            for value in (publisher, watermark)
+        )
+        or not isinstance(observed_at, datetime)
+        or observed_at.tzinfo is None
+    ):
+        raise LakeError("analytics_coverage_source_invalid")
+    with (
+        _SELECTION_LOCK,
+        nullcontext(_pg) if _pg is not None else projection_fence(path) as pg,
+    ):
+        _capture(path)
+        revision = str(uuid4())
+        digest = hashlib.sha256()
+        count = 0
+        after = None
+        owned = _pg is None
+        if owned:
+            pg.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        try:
+            if retain_revision is not None and retain_rows is not None:
+                raise LakeError("analytics_coverage_source_invalid")
+            retained = None
+            if retain_revision is not None:
+                head = _source(pg, "contexts")
+                if str(head[0]) != str(retain_revision) or not _is_context_manifest(
+                    head[4]
+                ):
+                    raise LakeError("analytics_coverage_changed")
+                # Verify the old complete source before it can contribute any
+                # retained row to a new truth claim.
+                _context_rows(pg, retain_revision, head[4])
+            elif retain_rows is not None:
+                # V1 compatibility is already bounded to one source payload.
+                retained = _contexts(retain_rows)
+            # Insert a temporary manifest first so row foreign keys remain
+            # enforceable; it is replaced with the completed manifest below.
+            pg.execute(
+                "INSERT INTO lake_coverage_sources(revision,kind,publisher,watermark,observed_at,payload,payload_sha256) VALUES (?,?,?,?,?,?,?)",
+                [revision, "contexts", publisher, watermark, observed_at, "{}", ""],
+            )
+            for page in pages:
+                for row in _context_page(page):
+                    key, encoded = row["context_id"], _encoded(row)
+                    previous = None
+                    if retain_revision is not None:
+                        previous = pg.execute(
+                            "SELECT payload FROM lake_context_source_rows "
+                            "WHERE revision=? AND context_id=?",
+                            [retain_revision, key],
+                        ).fetchone()
+                    elif retained is not None:
+                        previous = next(
+                            (item for item in retained if item["context_id"] == key),
+                            None,
+                        )
+                    if merge_row is not None:
+                        row = _context_row(
+                            merge_row(
+                                row,
+                                (
+                                    json.loads(previous[0])
+                                    if isinstance(previous, tuple)
+                                    else previous
+                                ),
+                            )
+                        )
+                        encoded = _encoded(row)
+                    inserted = pg.execute(
+                        "INSERT INTO lake_context_source_rows(revision,context_id,payload) "
+                        "VALUES (?,?,?) ON CONFLICT(revision,context_id) DO NOTHING "
+                        "RETURNING context_id",
+                        [revision, key, encoded],
+                    ).fetchone()
+                    if inserted is None:
+                        raise LakeError("analytics_context_source_duplicate")
+            if retain_revision is not None:
+                pg.execute(
+                    "INSERT INTO lake_context_source_rows(revision,context_id,payload) "
+                    "SELECT ?,context_id,payload FROM lake_context_source_rows WHERE revision=? "
+                    "ON CONFLICT(revision,context_id) DO NOTHING",
+                    [revision, retain_revision],
+                )
+            elif retained is not None:
+                for row in retained:
+                    pg.execute(
+                        "INSERT INTO lake_context_source_rows(revision,context_id,payload) "
+                        "VALUES (?,?,?) ON CONFLICT(revision,context_id) DO NOTHING",
+                        [revision, row["context_id"], _encoded(row)],
+                    )
+            while page := _stored_context_page(
+                pg, revision, after, error="analytics_context_source_page_limit"
+            ):
+                for key, encoded in page:
+                    row = _context_row(json.loads(encoded))
+                    if after is not None and key <= after or row["context_id"] != key:
+                        raise LakeError("analytics_context_source_order_invalid")
+                    after = key
+                    digest.update((_encoded([key, _hash(row)]) + "\n").encode())
+                    count += 1
+            manifest = _context_manifest(count, digest.hexdigest(), observed_at)
+            pg.execute(
+                "UPDATE lake_coverage_sources SET payload=?,payload_sha256=? WHERE revision=?",
+                [_encoded(manifest), _hash(manifest), revision],
+            )
+            if owned:
+                pg.execute("COMMIT")
+        except BaseException:
+            if owned:
+                pg.execute("ROLLBACK")
+            raise
+        return revision
+
+
+def _context_rows(pg, revision, manifest, *, visit=None):
+    """Re-hash a v2 source in bounded keyset pages before serving it."""
+    digest = hashlib.sha256()
+    count = 0
+    after = None
+    while True:
+        page = _stored_context_page(
+            pg, revision, after, error="analytics_coverage_incomplete"
+        )
+        for key, encoded in page:
+            if after is not None and key <= after or len(encoded.encode()) > MAX_BYTES:
+                raise LakeError("analytics_coverage_incomplete")
+            try:
+                row = _context_row(json.loads(encoded))
+            except (TypeError, ValueError, KeyError):
+                raise LakeError("analytics_coverage_incomplete") from None
+            if row["context_id"] != key:
+                raise LakeError("analytics_coverage_incomplete")
+            after = key
+            digest.update((_encoded([key, _hash(row)]) + "\n").encode())
+            count += 1
+            if visit is not None:
+                visit(row)
+        if len(page) < 500:
+            break
+    if count != manifest["rows"] or digest.hexdigest() != manifest["sha256"]:
+        raise LakeError("analytics_coverage_incomplete")
+    return count
 
 
 def publish_source(path, kind, payload, *, publisher, watermark, observed_at, _pg=None):
@@ -194,7 +442,10 @@ def _source(pg, kind):
         if _hash(payload) != sha:
             raise ValueError()
         if kind == "contexts":
-            _contexts(payload)
+            if isinstance(payload, list):
+                _contexts(payload)
+            elif not _is_context_manifest(payload):
+                raise ValueError()
     except (ValueError, TypeError, KeyError):
         raise LakeError("analytics_coverage_incomplete") from None
     return str(revision), publisher, watermark, observed_at, payload, sha
@@ -204,7 +455,7 @@ def _before_receipt(pg):
     """Fault-injection boundary before the immutable completion receipt."""
 
 
-def certify(path, kind, *, _pg=None):
+def certify(path, kind, *, _pg=None, _transaction=True):
     if kind not in ("contexts", "native"):
         raise LakeError("analytics_coverage_source_invalid")
     with (
@@ -239,11 +490,16 @@ def certify(path, kind, *, _pg=None):
             }
             _usage(payload)
         else:
-            payload = {"contexts": _contexts(payload)}
+            if _is_context_manifest(payload):
+                _context_rows(pg, revision, payload)
+                payload = {"contexts": payload}
+            else:
+                payload = {"contexts": _contexts(payload)}
         bounded(payload)
         if _capture(path)[0] != binding or _source(pg, kind) != source:
             raise LakeError("analytics_coverage_changed")
-        pg.execute("BEGIN")
+        if _transaction:
+            pg.execute("BEGIN")
         try:
             _before_receipt(pg)
             fence.check()
@@ -268,9 +524,11 @@ def certify(path, kind, *, _pg=None):
                     _hash(payload),
                 ],
             )
-            pg.execute("COMMIT")
+            if _transaction:
+                pg.execute("COMMIT")
         except BaseException:
-            pg.execute("ROLLBACK")
+            if _transaction:
+                pg.execute("ROLLBACK")
             raise
         return generation
 
@@ -312,8 +570,16 @@ def certified(pg, binding, kind):
             raise LakeError("analytics_coverage_stale")
         bounded(payload)
         if kind == "contexts":
-            _contexts(payload["contexts"])
-            if _hash(payload["contexts"]) != source_sha:
+            contexts = payload["contexts"]
+            if isinstance(contexts, list):
+                _contexts(contexts)
+                if _hash(contexts) != source_sha:
+                    raise ValueError()
+            elif _is_context_manifest(contexts):
+                _context_rows(pg, revision, contexts)
+                if _hash(contexts) != source_sha:
+                    raise ValueError()
+            else:
                 raise ValueError()
         else:
             _usage(payload)
@@ -400,7 +666,7 @@ def build_in_child(con):
     }
 
 
-def context_result(rows, options):
+def context_result(rows, options, *, pg=None, revision=None):
     """Bounded existing context API over a certified full source snapshot."""
     mode = options.get("mode", "recent")
 
@@ -411,40 +677,68 @@ def context_result(rows, options):
             else datetime.min.replace(tzinfo=timezone.utc)
         )
 
+    limit = options.get("limit", 1000)
+    if type(limit) is not int or not 1 <= limit <= MAX_ROWS:
+        raise LakeError("analytics_row_limit_exceeded")
+    # Retain at most the requested response.  A certified v2 source can be
+    # larger than a response, but validation must not turn it into a list.
     selected = []
-    for row in rows:
+
+    def matches(row):
         if options.get("container_type") and row[
             "container_type"
         ] != normalize_context_type(options["container_type"]):
-            continue
+            return False
         if (
             options.get("source_harness")
             and row["source_harness"] != options["source_harness"]
         ):
-            continue
+            return False
         if options.get("project_key") is not None:
             if f'{row["repo_owner"]}/{row["repo_name"]}' != options["project_key"]:
-                continue
+                return False
         if mode == "brief":
             if options.get("context_id"):
                 if row["context_id"] != options["context_id"]:
-                    continue
+                    return False
             elif row["label"] != options.get("label"):
-                continue
+                return False
         if mode == "loops" and not (row["next_action"] or row["open_loop"]):
-            continue
-        selected.append(row)
-    selected.sort(
-        key=lambda row: (
+            return False
+        return True
+
+    def order(row):
+        return (
             stamp(row["last_touched_at"]),
             stamp(row["updated_at"]),
             row["context_id"],
-        ),
-        reverse=True,
-    )
-    limit = options.get("limit", 1000)
+        )
+
+    def select(row):
+        if not matches(row):
+            return
+        if mode == "brief":
+            if not selected or order(row) > order(selected[0]):
+                selected[:] = [row]
+            return
+        entry = (order(row), row["context_id"], row)
+        if len(selected) < limit:
+            heapq.heappush(selected, entry)
+        elif entry[:2] > selected[0][:2]:
+            heapq.heapreplace(selected, entry)
+
+    if _is_context_manifest(rows):
+        if pg is None or revision is None:
+            raise LakeError("analytics_coverage_incomplete")
+        # Complete proof is verified before a bounded response is selected.
+        # The stored rows are immutable under the matching source revision.
+        _context_rows(pg, revision, rows, visit=select)
+    else:
+        for row in rows:
+            select(row)
     if mode == "brief":
         return {"context": selected[0] if selected else None}
+    selected = [entry[2] for entry in sorted(selected, reverse=True)]
     return {
         "open_loops" if mode == "loops" else "contexts": selected[:limit],
         "limit": limit,
