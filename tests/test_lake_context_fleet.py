@@ -406,6 +406,18 @@ def test_writer_streams_complete_context_source_beyond_legacy_response_bound(
         return result
 
     monkeypatch.setattr(MemoryRepository, "final_summary_page", staticmethod(page))
+    # The legacy limit-only readers were the truncation/collection boundary.
+    # A DuckLake publication must use only the caller-owned keyset readers.
+    monkeypatch.setattr(
+        MemoryRepository,
+        "recent_summaries",
+        lambda *args, **kwargs: pytest.fail("legacy summary collection"),
+    )
+    monkeypatch.setattr(
+        MemoryRepository,
+        "briefs",
+        lambda *args, **kwargs: pytest.fail("legacy brief collection"),
+    )
     result = ContextContainerWriter(path).run_once(apply=True)
     assert result["sources"] == 1551
     assert result["applied"] == 1551
