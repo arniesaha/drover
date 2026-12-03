@@ -421,7 +421,7 @@ final class AccessibilityJourneyUITests: XCTestCase {
     @MainActor
     private func checkAnalyticsUnavailable(dark: Bool) {
         let app = coreJourneyApp()
-        if dark { app.launchArguments += ["-drover.appearance", "dark"] }
+        app.launchArguments += ["-drover.appearance", dark ? "dark" : "light"]
         app.launch()
 
         // Wait for the first real root snapshot before selecting Analytics:
