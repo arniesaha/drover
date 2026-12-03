@@ -25,6 +25,7 @@ MESSAGE_TYPES = frozenset(
         "user_input",
         "tool_action",
         "tool_result",
+        "metadata",
         "approval_prompt",
         "approval_response",
         "status",
