@@ -381,6 +381,7 @@ def test_writer_streams_complete_context_source_beyond_legacy_response_bound(
     from drover.server.lake import coverage
     from drover.server.mcp import tools
     from drover.server.memory_store import MemoryRepository, SessionSummary
+    from drover.server.postgres_control_store import PostgresControlConnection
 
     _, path, config = verified_lake
     stamp = datetime(2026, 10, 1, tzinfo=timezone.utc)
@@ -418,6 +419,14 @@ def test_writer_streams_complete_context_source_beyond_legacy_response_bound(
         "briefs",
         lambda *args, **kwargs: pytest.fail("legacy brief collection"),
     )
+    queries = []
+    execute = PostgresControlConnection.execute
+
+    def guarded_execute(self, sql, params=None):
+        queries.append(sql)
+        return execute(self, sql, params)
+
+    monkeypatch.setattr(PostgresControlConnection, "execute", guarded_execute)
     result = ContextContainerWriter(path).run_once(apply=True)
     assert result["sources"] == 1551
     assert result["applied"] == 1551
@@ -438,3 +447,60 @@ def test_writer_streams_complete_context_source_beyond_legacy_response_bound(
     # Serving verifies the full manifest, then applies its existing public
     # response cap. A cap must never become a truncated certificate.
     assert len(tools.drover_recent_contexts(duckdb_path=path)["contexts"]) == 10
+    source_reads = [
+        sql
+        for sql in queries
+        if sql.lstrip().startswith("SELECT")
+        and "lake_context_source_rows" in sql
+        and "context_id,payload" in sql
+    ]
+    assert source_reads and all("LIMIT 500" in sql for sql in source_reads)
+
+
+def test_writer_rejects_tampered_retained_context_source(verified_lake):
+    from datetime import datetime, timezone
+
+    from memory_helpers import put_summary
+
+    from drover.server.context_writer import ContextContainerWriter
+    from drover.server.db import control_plane_connection
+    from drover.server.lake import coverage
+    from drover.server.lake.runtime import LakeError
+
+    _, path, config = verified_lake
+    put_summary(
+        path, "s", summary_md="original", generated_at=datetime.now(timezone.utc)
+    )
+    configure_analytics(path, config)
+    coverage.provision_coverage(path)
+    writer = ContextContainerWriter(path)
+    writer.run_once(apply=True)
+    with control_plane_connection(path) as pg:
+        revision = pg.execute(
+            "SELECT revision FROM lake_coverage_sources WHERE kind='contexts' "
+            "ORDER BY source_seq DESC LIMIT 1"
+        ).fetchone()[0]
+        encoded = pg.execute(
+            "SELECT payload FROM lake_context_source_rows WHERE revision=?", [revision]
+        ).fetchone()[0]
+        row = json.loads(encoded)
+        row["label"] = "tampered but valid"
+        pg.execute(
+            "UPDATE lake_context_source_rows SET payload=? WHERE revision=? AND context_id=?",
+            [json.dumps(row), revision, row["context_id"]],
+        )
+        before = pg.execute("SELECT count(*) FROM lake_coverage_sources").fetchone()[0]
+        receipts = pg.execute(
+            "SELECT count(*) FROM lake_coverage_generations"
+        ).fetchone()[0]
+    with pytest.raises(LakeError, match="analytics_coverage_incomplete"):
+        writer.run_once(apply=True)
+    with control_plane_connection(path) as pg:
+        assert (
+            pg.execute("SELECT count(*) FROM lake_coverage_sources").fetchone()[0]
+            == before
+        )
+        assert (
+            pg.execute("SELECT count(*) FROM lake_coverage_generations").fetchone()[0]
+            == receipts
+        )

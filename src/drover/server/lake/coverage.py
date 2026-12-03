@@ -183,6 +183,26 @@ def _context_page(rows):
     return rows
 
 
+def _stored_context_page(pg, revision, after, *, error):
+    """One real SQL keyset page; control connections buffer ordinary cursors."""
+    params = [revision, after, after]
+    size = pg.execute(
+        """SELECT coalesce(sum(octet_length(context_id)+octet_length(payload)),0)
+           FROM (SELECT context_id,payload FROM lake_context_source_rows
+           WHERE revision=? AND (CAST(? AS TEXT) IS NULL OR context_id COLLATE "C">?)
+           ORDER BY context_id COLLATE "C" LIMIT 500) page""",
+        params,
+    ).fetchone()[0]
+    if size > MAX_BYTES:
+        raise LakeError(error)
+    return pg.execute(
+        """SELECT context_id,payload FROM lake_context_source_rows
+           WHERE revision=? AND (CAST(? AS TEXT) IS NULL OR context_id COLLATE "C">?)
+           ORDER BY context_id COLLATE "C" LIMIT 500""",
+        params,
+    ).fetchall()
+
+
 def publish_context_source(
     path,
     pages,
@@ -191,6 +211,7 @@ def publish_context_source(
     watermark,
     observed_at,
     retain_revision=None,
+    retain_rows=None,
     merge_row=None,
     _pg=None,
 ):
@@ -220,46 +241,81 @@ def publish_context_source(
         after = None
         owned = _pg is None
         if owned:
-            pg.execute("BEGIN")
+            pg.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         try:
+            if retain_revision is not None and retain_rows is not None:
+                raise LakeError("analytics_coverage_source_invalid")
+            retained = None
+            if retain_revision is not None:
+                head = _source(pg, "contexts")
+                if str(head[0]) != str(retain_revision) or not _is_context_manifest(
+                    head[4]
+                ):
+                    raise LakeError("analytics_coverage_changed")
+                # Verify the old complete source before it can contribute any
+                # retained row to a new truth claim.
+                _context_rows(pg, retain_revision, head[4])
+            elif retain_rows is not None:
+                # V1 compatibility is already bounded to one source payload.
+                retained = _contexts(retain_rows)
             # Insert a temporary manifest first so row foreign keys remain
             # enforceable; it is replaced with the completed manifest below.
             pg.execute(
                 "INSERT INTO lake_coverage_sources(revision,kind,publisher,watermark,observed_at,payload,payload_sha256) VALUES (?,?,?,?,?,?,?)",
                 [revision, "contexts", publisher, watermark, observed_at, "{}", ""],
             )
-            if retain_revision is not None:
-                pg.execute(
-                    "INSERT INTO lake_context_source_rows(revision,context_id,payload) SELECT ?,context_id,payload FROM lake_context_source_rows WHERE revision=?",
-                    [revision, retain_revision],
-                )
             for page in pages:
                 for row in _context_page(page):
                     key, encoded = row["context_id"], _encoded(row)
-                    previous = pg.execute(
-                        "SELECT payload FROM lake_context_source_rows WHERE revision=? AND context_id=?",
-                        [revision, key],
-                    ).fetchone()
+                    previous = None
+                    if retain_revision is not None:
+                        previous = pg.execute(
+                            "SELECT payload FROM lake_context_source_rows "
+                            "WHERE revision=? AND context_id=?",
+                            [retain_revision, key],
+                        ).fetchone()
+                    elif retained is not None:
+                        previous = next(
+                            (item for item in retained if item["context_id"] == key),
+                            None,
+                        )
                     if merge_row is not None:
                         row = _context_row(
                             merge_row(
-                                row, json.loads(previous[0]) if previous else None
+                                row,
+                                (
+                                    json.loads(previous[0])
+                                    if isinstance(previous, tuple)
+                                    else previous
+                                ),
                             )
                         )
                         encoded = _encoded(row)
-                    pg.execute(
-                        "INSERT INTO lake_context_source_rows(revision,context_id,payload) VALUES (?,?,?) ON CONFLICT(revision,context_id) DO UPDATE SET payload=EXCLUDED.payload",
+                    inserted = pg.execute(
+                        "INSERT INTO lake_context_source_rows(revision,context_id,payload) "
+                        "VALUES (?,?,?) ON CONFLICT(revision,context_id) DO NOTHING "
+                        "RETURNING context_id",
                         [revision, key, encoded],
+                    ).fetchone()
+                    if inserted is None:
+                        raise LakeError("analytics_context_source_duplicate")
+            if retain_revision is not None:
+                pg.execute(
+                    "INSERT INTO lake_context_source_rows(revision,context_id,payload) "
+                    "SELECT ?,context_id,payload FROM lake_context_source_rows WHERE revision=? "
+                    "ON CONFLICT(revision,context_id) DO NOTHING",
+                    [revision, retain_revision],
+                )
+            elif retained is not None:
+                for row in retained:
+                    pg.execute(
+                        "INSERT INTO lake_context_source_rows(revision,context_id,payload) "
+                        "VALUES (?,?,?) ON CONFLICT(revision,context_id) DO NOTHING",
+                        [revision, row["context_id"], _encoded(row)],
                     )
-            # Copying retained rows and updating fresh rows deliberately makes
-            # input page order irrelevant; proof is always table key order.
-            cursor = pg.execute(
-                'SELECT context_id,payload FROM lake_context_source_rows WHERE revision=? ORDER BY context_id COLLATE "C"',
-                [revision],
-            )
-            while page := cursor.fetchmany(500):
-                if len(_encoded(page).encode()) > MAX_BYTES:
-                    raise LakeError("analytics_context_source_page_limit")
+            while page := _stored_context_page(
+                pg, revision, after, error="analytics_context_source_page_limit"
+            ):
                 for key, encoded in page:
                     row = _context_row(json.loads(encoded))
                     if after is not None and key <= after or row["context_id"] != key:
@@ -287,21 +343,9 @@ def _context_rows(pg, revision, manifest, *, visit=None):
     count = 0
     after = None
     while True:
-        sizes = pg.execute(
-            """SELECT coalesce(sum(octet_length(context_id)+octet_length(payload)),0)
-               FROM (SELECT context_id,payload FROM lake_context_source_rows
-               WHERE revision=? AND (CAST(? AS TEXT) IS NULL OR context_id COLLATE "C">?)
-               ORDER BY context_id COLLATE "C" LIMIT 500) page""",
-            [revision, after, after],
-        ).fetchone()[0]
-        if sizes > MAX_BYTES:
-            raise LakeError("analytics_coverage_incomplete")
-        page = pg.execute(
-            """SELECT context_id,payload FROM lake_context_source_rows
-               WHERE revision=? AND (CAST(? AS TEXT) IS NULL OR context_id COLLATE "C">?)
-               ORDER BY context_id COLLATE "C" LIMIT 500""",
-            [revision, after, after],
-        ).fetchall()
+        page = _stored_context_page(
+            pg, revision, after, error="analytics_coverage_incomplete"
+        )
         for key, encoded in page:
             if after is not None and key <= after or len(encoded.encode()) > MAX_BYTES:
                 raise LakeError("analytics_coverage_incomplete")

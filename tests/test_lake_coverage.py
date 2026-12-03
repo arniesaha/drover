@@ -401,6 +401,24 @@ def test_paged_context_source_certifies_complete_population(verified_lake):
     assert tools.drover_recent_contexts(duckdb_path=path)["status"] == "unavailable"
 
 
+def test_paged_context_source_rejects_duplicate_fresh_context_ids(verified_lake):
+    from drover.server.lake import coverage
+    from drover.server.lake.runtime import LakeError
+
+    _, path, config = verified_lake
+    configure_analytics(path, config)
+    coverage.provision_coverage(path)
+    row = _context()
+    with pytest.raises(LakeError, match="analytics_context_source_duplicate"):
+        coverage.publish_context_source(
+            path,
+            [[row], [row]],
+            publisher="fixture",
+            watermark="duplicate",
+            observed_at=datetime.now(timezone.utc),
+        )
+
+
 def test_new_source_head_during_read_never_returns_old_certificate(
     verified_lake, monkeypatch
 ):

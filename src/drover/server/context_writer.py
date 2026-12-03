@@ -273,11 +273,8 @@ class ContextContainerWriter:
                 changes.append(row)
         return changes, stats
 
-    def _lake_pages(self, pg, legacy_rows):
+    def _lake_pages(self, pg):
         """Yield bounded pages directly from one caller-owned PG snapshot."""
-        if legacy_rows:
-            for index in range(0, len(legacy_rows), 500):
-                yield legacy_rows[index : index + 500]
         after = None
         while True:
             summaries = MemoryRepository.final_summary_page(pg, after=after)
@@ -360,7 +357,7 @@ class ContextContainerWriter:
                     return merged
 
                 if not apply:
-                    for page in self._lake_pages(pg, legacy_rows):
+                    for page in self._lake_pages(pg):
                         for row in page:
                             previous = None
                             if retain_revision:
@@ -388,11 +385,12 @@ class ContextContainerWriter:
                     }
                 revision = coverage.publish_context_source(
                     self.path,
-                    self._lake_pages(pg, legacy_rows),
+                    self._lake_pages(pg),
                     publisher="context-container-worker",
                     watermark="repeatable-read-context-source",
                     observed_at=observed_at,
                     retain_revision=retain_revision,
+                    retain_rows=legacy_rows or None,
                     merge_row=merge,
                     _pg=pg,
                 )
