@@ -4,16 +4,19 @@
   <img src="docs/assets/drover-hero.png" alt="Drover watching over a fleet of coding-agent terminals" width="480">
 </p>
 
-> Drive your coding-agent fleet from your pocket.
+> Your coding agents change. Your work carries on.
 
 ## What Drover is
 
-Drover is a local-first cockpit and context store for a personal fleet of CLI
-coding agents. It runs sessions on Claude Code, Codex, Antigravity (agy),
-DeepSeek Harness, and compatible harnesses on machines you control, and ingests
-activity from others, including OpenClaw and Hermes, as context. A native iOS
-client lets you inspect sessions, answer prompts, send turns, hand work off,
-and attach to a terminal.
+Drover is a local-first execution and continuity layer for coding agents. Its
+host daemon owns live sessions on supported harnesses on machines you control.
+The central runtime retains durable operational state and session history so a
+later session can reconnect with native resume where an adapter supports it, or
+start with bounded context on another host or harness. Claude Code, Codex,
+Antigravity (agy) and DeepSeek Harness are drive-capable adapters; OpenClaw and
+Hermes activity can be collected as context but does not become launch support.
+The iOS app is an optional private-network control surface for inspection,
+turns and Claude Code approvals.
 
 Drover is self-hosted software for one trusted operator. The supported network
 boundary is localhost, a private LAN, or a private Tailscale network.
@@ -22,28 +25,30 @@ It does not require a Drover cloud service.
 ## Screenshots
 
 <p align="center">
-  <img src="docs/assets/screenshots/2026-11-26/ios-home-idle-fixture.png" alt="Native Home idle state showing one synthetic Fixture Mac and no running work" width="200">
-  <img src="docs/assets/screenshots/2026-11-26/ios-configuration-findings-fixture.png" alt="Configuration review with an explicitly labelled model-judgment fixture finding" width="200">
-  <img src="docs/assets/screenshots/2026-11-26/ios-configuration-setup-fixture.png" alt="Optional configuration review setup distinguishing permissions from verified readiness" width="200">
+  <img src="site/src/assets/screenshots/ios-fleet.png" alt="Synthetic iOS demo showing active sessions and items that need attention" width="200">
+  <img src="site/src/assets/screenshots/ios-launch.png" alt="Synthetic iOS demo session with a simulated reply and feedback control" width="200">
+  <img src="site/src/assets/screenshots/ios-cockpit.png" alt="Synthetic iOS demo with a Claude Code approval request" width="200">
+  <img src="site/src/assets/screenshots/ios-analytics.png" alt="Synthetic iOS demo analytics view" width="200">
 </p>
 
-Native iOS simulator captures from November 26, 2026 (UTC), using synthetic
-fixtures. Home shows idle work; optional Configuration review separates model
-suggestions from confirmed faults and permission from readiness. These are UI
-illustrations, not live fleet metrics, production AI results, or outcome
-acceptance evidence. The illustrated application source matches the reviewed
-`7133442d` baseline; see [capture provenance](docs/assets/screenshots/2026-11-26/README.md).
+Native iOS simulator captures from December 4, 2026 (UTC), using the built-in
+synthetic demo. They show session state, a simulated reply, a Claude Code
+approval and observed analytics. They are UI illustrations, not live fleet
+metrics, production AI results, outcome acceptance evidence or App Store
+distribution evidence. The illustrated source is
+`149b738605d3046d104f6996b637f63c36833aec`; see the [capture provenance](site/src/assets/screenshots/README.md).
 
-## From sessions to outcomes
+## Durable execution and continuity
 
-The product direction is a durable, self-hostable execution and orchestration
-layer whose harnesses and clients can be replaced. Success means an intended
-result was independently verified, not that a session ended, a ticket closed,
-or tokens were consumed. This is a direction, not a claim that every harness
-already delivers autonomous end-to-end outcomes.
+Drover keeps the execution boundary local to each host and the durable record
+in a self-hosted control store. Native resume is adapter-specific. A
+cross-harness handoff starts a new session with a bounded brief and recall, not
+a live process migration, universal adapter parity or automatic recovery of
+every effect. Success still means an intended result was independently
+verified, not that a session ended, a ticket closed or tokens were consumed.
 
 Today Drover provides host-local execution, capability-based adapters, durable
-context, and bounded work coordination. Configured native-owner `local_file`
+state and bounded work coordination. Configured native-owner `local_file`
 canaries have a separate verification and acknowledgement path. For an exact,
 opt-in GitHub delivery mapping, a provider-verified close can separately wake a
 native owner, which re-reads current facts before recording its receipt and
@@ -57,21 +62,35 @@ for what is implemented, what an owner must verify, and what remains a target.
 
 ## How it works
 
-![Drover command and context planes](docs/drover-architecture.png)
+```mermaid
+flowchart LR
+  controls[Controls<br/>iOS, web, CLI, API and MCP clients]
+  runtime[Drover API and session runtime<br/>authenticated routing]
+  state[(Owned durable state<br/>PostgreSQL sessions, events and outbox)]
+  hosts[Host daemons<br/>process, terminal and file ownership]
+  harnesses[Supported harnesses and providers<br/>Claude Code, Codex, Antigravity, DeepSeek Harness]
+  optional[Optional external integrations<br/>DuckLake analytics, OTLP, AgentWeave and Tempo]
 
-- The **command plane** connects the iOS app to `drover-server` and per-host
-  `drover-harnessd` daemons for session control, structured chat, approvals,
-  handoff, and terminal streaming.
-- The **context plane V2** sends all central events through one ingest path.
-  PostgreSQL owns operational state and the durable outbox; the fenced
-  `LakeOutboxExporter` publishes canonical facts to DuckLake's PostgreSQL
-  catalog and Parquet data files before acknowledging each batch.
-- Verified reads run in disposable, memory-capped query children. Cockpit, MCP,
-  iOS, recall, and summarizer paths fail closed if their serving proof, epoch,
-  catalog snapshot, or PostgreSQL identity binding changes.
-- DuckDB remains available as a compatibility control store and backs
-  host-local harness spools. OpenTelemetry spans are optional diagnostic data,
-  off by default.
+  controls --> runtime
+  runtime <--> state
+  runtime --> hosts
+  hosts --> harnesses
+  runtime -. selected or configured only .-> optional
+```
+
+- **Controls** use the iOS app, web cockpit, CLI, HTTP API or MCP surface to
+  request authenticated operations and read bounded context.
+- **Drover's runtime and state** route work and retain self-contained durable
+  operational records. PostgreSQL owns session state and the durable outbox.
+- **Hosts execute.** Each `drover-harnessd` owns the agent process, terminal
+  and filesystem access on its own machine. Harness adapters expose only their
+  declared capabilities.
+- **External integrations are optional.** DuckLake can be selected for
+  analytics. OTLP, AgentWeave and Tempo are diagnostic integrations, not core
+  state or prerequisites.
+- **Continuity has boundaries.** Native resume is adapter-specific. A
+  cross-host or cross-harness handoff starts a new session with bounded context;
+  it does not migrate a live process or guarantee identical adapter behavior.
 - The **work coordinator and event-driven continuity** runs autonomous
   coding and verification tasks through a single, bounded coordinator:
   - For configured `local_file` native-owner canary goals, work advances across
@@ -87,7 +106,7 @@ for what is implemented, what an owner must verify, and what remains a target.
     receipt and ACK after a provider-verified close. The integration owner
     separately reviews and publishes PRs; no queue receipt or close merges or
     deploys work, and this limited path is not a general automation guarantee.
-- The **MCP surface** exposes that context to coding agents as `drover_*` tools.
+- The **MCP surface** exposes bounded context to coding agents as `drover_*` tools.
 
 See [Architecture](docs/architecture.md) for the component boundaries and
 [Context Store](docs/context-store.md) for the data model. Operators should

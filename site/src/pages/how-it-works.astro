@@ -6,27 +6,22 @@ import StoriesSection from '../components/StoriesSection.astro';
 import Icon from '../components/Icon.astro';
 import { LINKS, SITE } from '../site';
 
-// The positioning: You meet your orchestrator first (Claude Code, Codex, OpenClaw, Hermes).
-// Drover is the layer below it:
-// 1. Execution on any host with clean worktrees and quota checks.
-// 2. Continuity that survives sessions, models, and machines (the differentiator).
-// 3. Control from your phone (needs-you, approvals, notifications, analytics).
+// The positioning is execution ownership, durable continuity, then optional control.
 ---
 
 <BaseLayout
-  title="How it works"
-  description="How Drover operates below Claude Code, Codex, OpenClaw and Hermes: multi-host execution, durable continuity across models and machines, and phone control."
+  title="How durable execution works"
+  description="How Drover routes authenticated controls to supported harnesses, retains durable session history, and makes a later session easier to start."
 >
   <section class="page-hero">
     <div class="wrap">
       <span class="eyebrow">How it works</span>
-      <h1>You meet your orchestrator first. <span class="hl">Drover is the layer below.</span></h1>
+      <h1>Run on the harness you choose. <span class="hl">Keep the work between sessions.</span></h1>
       <p class="lede">
-        You choose the orchestrator that fits your thinking: Claude Code, OpenClaw, Hermes, or Codex.
-        Drover supplies the execution fleet, continuity across sessions, and your phone control surface.
+        Drover routes authenticated controls to supported host daemons. Each host owns its live agent process. The hub keeps durable state and bounded context for a later session.
       </p>
       <div class="btn-row hiw-actions">
-        <a class="btn" href="/quickstart/">Orchestrator quickstart</a>
+        <a class="btn" href="/docs/getting-started/">Run a first session</a>
         <a class="btn ghost" href="#architecture">Architecture flow</a>
         <a class="btn ghost" href="#continuity">See continuity before and after</a>
       </div>
@@ -39,7 +34,7 @@ import { LINKS, SITE } from '../site';
         <LiteYouTube
           videoId={SITE.walkthroughVideoId}
           title="Drover in 3 minutes: Multi-machine fleet and continuity walkthrough"
-          caption="A 3-minute tour of orchestrator dispatch, multi-host execution, and lock-screen approvals."
+          caption="A 3-minute tour of host-owned execution, durable context and optional phone control."
         />
       </div>
     </section>
@@ -49,7 +44,7 @@ import { LINKS, SITE } from '../site';
     <div class="wrap">
       <div class="center-intro">
         <span class="eyebrow">End-to-end pipeline</span>
-        <h2>From orchestrator prompt to phone approval.</h2>
+        <h2>From control request to owned execution.</h2>
         <p class="lede">
           Four stages connect your high-level intent to hardware execution and mobile steering.
         </p>
@@ -67,7 +62,7 @@ import { LINKS, SITE } from '../site';
           <h2>Sessions on any host, with worktrees and quota checks.</h2>
         </div>
         <p class="lede">
-          Your orchestrator should not be locked to the machine you are sitting at. Drover lets you run tasks anywhere in your fleet.
+          A live agent process belongs to the host where its harness runs. Drover lets you request work on a supported host while keeping that boundary clear.
         </p>
       </div>
 
@@ -119,10 +114,9 @@ import { LINKS, SITE } from '../site';
     <div class="wrap">
       <div class="center-intro">
         <span class="eyebrow">02 · Continuity</span>
-        <h2>Context that survives sessions, models and machines.</h2>
+          <h2>Context that a later session can use.</h2>
         <p class="lede">
-          This is Drover's core differentiator. Ordinary agent sessions die when a window closes or quota runs out.
-          Drover preserves facts, briefs, and files so any agent can pick up where another left off.
+          Drover preserves durable facts, briefs and file history so you can start the next supported session with context. It does not move a live process between harnesses or promise every adapter has the same recovery path.
         </p>
       </div>
 
@@ -134,7 +128,7 @@ import { LINKS, SITE } from '../site';
           </div>
           <ul class="compare-list">
             <li>
-              <strong>Context is lost on exit:</strong> When a session hits a rate limit or your laptop closes, the terminal state is gone.
+              <strong>Native state stays with its harness:</strong> A session can be resumed only where its adapter supports native resume.
             </li>
             <li>
               <strong>Manual reconstruction:</strong> You have to re-explain the entire task, copy-paste terminal errors, and list which files were edited.
@@ -143,7 +137,7 @@ import { LINKS, SITE } from '../site';
               <strong>Wasted tokens and churn:</strong> The next model starts from scratch, often repeating attempts that already failed.
             </li>
             <li>
-              <strong>Siloed tools:</strong> What Claude Code learned on your laptop remains completely unknown to Codex on your desktop.
+              <strong>Disconnected context:</strong> A new harness session needs a clear brief, not an assumption that it inherited a prior process.
             </li>
           </ul>
         </div>
@@ -151,20 +145,20 @@ import { LINKS, SITE } from '../site';
         <div class="compare-card after">
           <div class="compare-header">
             <span class="compare-badge good">With Drover</span>
-            <h3>Continuous memory</h3>
+            <h3>Durable continuity</h3>
           </div>
           <ul class="compare-list">
             <li>
-              <strong>Automatic handoff briefs:</strong> <code>drover_active_handoff</code> captures current objective, files touched, blockers, and next actions.
+              <strong>Bounded handoff briefs:</strong> <code>drover_active_handoff</code> captures current objective, files touched, blockers, and next actions.
             </li>
             <li>
-              <strong>Instant handoff:</strong> Switch from Claude Code on your laptop to Codex on your workstation in one click. Drover injects the brief.
+              <strong>New-session handoff:</strong> Start a supported harness on another host with a brief. This is not live process migration.
             </li>
             <li>
               <strong>Cross-model recall:</strong> Any agent can call <code>drover_recall_bundle</code> or <code>drover_search</code> to retrieve past decisions.
             </li>
             <li>
-              <strong>Durable event lake:</strong> Every turn, tool invocation, and diff is archived in PostgreSQL and DuckLake parquet files.
+              <strong>Durable state:</strong> Operational records live in the control store. DuckLake is an explicit analytical option, not a requirement.
             </li>
           </ul>
         </div>
@@ -201,10 +195,10 @@ import { LINKS, SITE } from '../site';
       <div class="split-head">
         <div>
           <span class="eyebrow">03 · Control</span>
-          <h2>The phone as your pocket control surface.</h2>
+          <h2>Phone control when you are away.</h2>
         </div>
         <p class="lede">
-          Coding agents need periodic human steering. The phone is where you make decisions while your fleet runs.
+          Coding agents need periodic human steering. The optional iOS app lets you make private-network decisions while the host keeps process ownership.
         </p>
       </div>
 
@@ -249,12 +243,12 @@ import { LINKS, SITE } from '../site';
   <section class="section cta">
     <div class="wrap-narrow center">
       <span class="eyebrow">Get started</span>
-      <h2>Ready to connect your orchestrator?</h2>
+      <h2>Ready to run your first session?</h2>
       <p class="lede">
-        Follow our quickstart guides for Claude Code, Codex, OpenClaw, and Hermes.
+        Start with one supported harness, one host daemon and one small task.
       </p>
       <div class="btn-row cta-row">
-        <a class="btn" href="/quickstart/">Orchestrator quickstart</a>
+        <a class="btn" href="/docs/getting-started/">Getting started</a>
         <a class="btn ghost" href="/docs/getting-started/">Install Drover hub</a>
         <a class="btn ghost" href={LINKS.repo} rel="noopener">GitHub</a>
       </div>

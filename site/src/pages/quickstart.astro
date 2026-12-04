@@ -3,7 +3,7 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import Icon from '../components/Icon.astro';
 import { LINKS } from '../site';
 
-// Quickstart for connected orchestrators: Claude Code, Codex, OpenClaw, and Hermes.
+// Quickstart for supported harnesses and connected API or MCP clients.
 // Sourced strictly from repo docs/ and MCP server code.
 // OpenClaw owner plugin and launch bridge are experimental; see docs/openclaw-owner-protocol.md
 // Hermes native client configuration schema is not yet standardized in repo docs; see docs/integrations/openclaw-hermes.md for the generic HTTP/MCP bearer protocol
@@ -11,15 +11,14 @@ import { LINKS } from '../site';
 
 <BaseLayout
   title="Quickstart"
-  description="Connect your orchestrator to Drover: setup, copy-paste config, and example prompts for Claude Code, Codex, OpenClaw, and Hermes."
+  description="Set up Drover with a supported harness, then connect API or MCP clients for bounded context and session control."
 >
   <section class="page-hero">
     <div class="wrap">
       <span class="eyebrow">Quickstart</span>
-      <h1>Connect your orchestrator <span class="hl">in minutes.</span></h1>
+      <h1>Start with one supported harness. <span class="hl">Keep the work durable.</span></h1>
       <p class="lede">
-        People meet their orchestrator first: Claude Code, Codex, OpenClaw, or Hermes. Drover is the layer below it:
-        a fleet of execution machines, durable continuity across models, and phone control.
+        Install the hub and one host daemon, then run a small task. API and MCP clients can request work or retrieve bounded context, while the host keeps process ownership.
       </p>
     </div>
   </section>
@@ -29,7 +28,7 @@ import { LINKS } from '../site';
       <span class="eyebrow">Before you begin</span>
       <h2>Prerequisites</h2>
       <p class="lede">
-        Install the hub, pair a browser with its built-in web cockpit, then issue a credential for your orchestrator.
+        Install the hub, pair a browser with its built-in web cockpit, then issue a credential for a connected client.
         No Xcode or phone is required to get started.
       </p>
 
@@ -75,7 +74,7 @@ import { LINKS } from '../site';
 
   <section class="section" id="orchestrators">
     <div class="wrap">
-      <div class="qs-tabs" role="tablist" aria-label="Orchestrator guides">
+      <div class="qs-tabs" role="tablist" aria-label="Harness and client guides">
         <button type="button" class="qs-tab is-active" role="tab" aria-selected="true" aria-controls="panel-claude-code" data-target="claude-code">
           <span>Claude Code</span>
           <span class="tab-badge">Lead</span>
@@ -95,12 +94,11 @@ import { LINKS } from '../site';
       <section class="qs-panel is-active" id="panel-claude-code" role="tabpanel" aria-labelledby="tab-claude-code">
         <div class="panel-header">
           <div>
-            <span class="eyebrow">Lead orchestrator</span>
+            <span class="eyebrow">Supported harness</span>
             <h2>Claude Code + Drover</h2>
           </div>
           <p class="lede">
-            Claude Code is Drover's lead interactive orchestrator. Drover drives Claude Code sessions with full
-            lock-screen approvals, multi-host dispatch, and startup context hooks.
+            Drover drives Claude Code sessions on a configured host. Claude Code is currently the only adapter with approval support; startup hooks can request bounded context.
           </p>
         </div>
 

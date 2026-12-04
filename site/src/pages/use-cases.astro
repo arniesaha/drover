@@ -7,7 +7,7 @@ import RecallDemo from '../components/demos/RecallDemo.astro';
 
 <BaseLayout
   title="Use cases"
-  description="Three interactive examples: continue work on another host, run many workers from one orchestrator, and query your session history."
+  description="Three interactive examples: start a new session with bounded context, connect controls to owned sessions, and query session history."
 >
   <section class="page-hero">
     <div class="wrap">
@@ -23,7 +23,7 @@ import RecallDemo from '../components/demos/RecallDemo.astro';
         <span class="uc-n">01</span>
         <div>
           <h2>Pick up where you left off</h2>
-          <p class="lede">Continue a session on another host and harness. Answer its approval from your phone.</p>
+          <p class="lede">Start a supported session on another host or harness with bounded context. Answer a Claude Code approval from your phone.</p>
         </div>
       </div>
       <ContinuityDemo />
@@ -40,14 +40,14 @@ import RecallDemo from '../components/demos/RecallDemo.astro';
       <div class="uc-head">
         <span class="uc-n">02</span>
         <div>
-          <h2>One orchestrator, many workers</h2>
-          <p class="lede">Your orchestrator plans and reviews. Drover runs the sessions and records them.</p>
+          <h2>Connected controls, owned sessions</h2>
+          <p class="lede">An API client can request work and read context. Drover routes the request, while the host daemon owns the process.</p>
         </div>
       </div>
       <OrchestratorDemo />
       <ul class="uc-notes">
         <li>Session launch, turns, fleet status and publication records are in the <a href="/docs/api/">HTTP API</a>.</li>
-        <li>Drover does not open, review or merge pull requests.</li>
+        <li>Drover does not open, review or merge pull requests, and it does not migrate a live process between harnesses.</li>
       </ul>
     </div>
   </section>

@@ -75,12 +75,12 @@ export const LAYERS: Layer[] = [
     owner: 'drover',
     status: 'in-progress',
     short: 'The bridge between planning and doing',
-    summary: 'Keeps work alive across restarts, hosts and harnesses. Partly shipped. This is the direction of the project.',
+    summary: 'Keeps durable records for later sessions. Adapter-native resume works where supported; a handoff starts a new session with bounded context. General recovery is future work.',
     items: [
-      { text: 'Session identity across restarts and hosts', status: 'shipped' },
-      { text: 'Handoff between harnesses', status: 'shipped' },
-      { text: 'Wake-ups and status back to the orchestrator', status: 'in-progress' },
-      { text: 'Goal-level progress', status: 'roadmap' },
+      { text: 'Durable session records and history', status: 'shipped' },
+      { text: 'Adapter-native resume where supported', status: 'shipped' },
+      { text: 'New-session handoff with bounded context', status: 'shipped' },
+      { text: 'General recovery beyond supported adapters', status: 'roadmap' },
     ],
   },
   {
