@@ -42,6 +42,8 @@ The installer does these steps:
 3. Starts the hub and a local host daemon as user services.
 4. Prints a QR code to pair your phone.
 
+This guide uses the latest public installer release, v0.6.57 (published November 9). The v0.6.58 changes dated December 2 in the main changelog are not a public release, so this guide does not assume main-only setup such as Compose.
+
 The installer stores the database connection string in `~/.drover/server.env` with mode `0600`. It does not install a container runtime.
 
 | Flag | Result |
@@ -105,7 +107,7 @@ drover-server setup-check --host HOST --harness HARNESS --project PROJECT
 
 ## Connect the iOS app
 
-You can build the app from source, or join an invited production-lane TestFlight build. It is not on the public App Store or a public TestFlight beta.
+You can build the app from source, or use an internal production-lane TestFlight build when an operator provides access. No public TestFlight invite or App Store listing is available.
 
 1. Generate and open the project:
 

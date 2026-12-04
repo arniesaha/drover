@@ -60,7 +60,7 @@ const features: Feature[] = [
       'See live sessions by host, with provider quota.',
       'Start a session. Send turns. Answer prompts. Hand off. Attach to the terminal.',
       'Pair with a QR code. The credential stays in the iOS Keychain.',
-      'Build the app from source. A public beta is coming soon.',
+      'Build the app from source or use an internal TestFlight build. There is no public TestFlight or App Store listing.',
     ],
     more: { href: LINKS.file('apps/drover/README.md'), label: 'iOS build guide' },
   },
@@ -149,11 +149,10 @@ const features: Feature[] = [
 ];
 
 const roadmap = [
-  { title: 'Remote MCP', body: 'MCP listens on loopback only. A protected remote transport is not available.' },
-  { title: 'Host-bound credentials', body: 'A host credential can act as any host. Do not enroll a machine you do not control.' },
-  { title: 'Lifecycle enforcement', body: 'Lifecycle scans report idle sessions and stale worktrees. They do not stop or remove anything.' },
+  { title: 'Remote MCP', body: 'MCP stays loopback-only. A remote connection needs an operator-protected tunnel.' },
+  { title: 'Lifecycle enforcement', body: 'Lifecycle scans report idle sessions and stale worktrees. Destructive stop and removal enforcement is not shipped.' },
   { title: 'Off-site backup', body: 'A verified backup to object storage is designed but not shipped.' },
-  { title: 'Public iOS beta', body: 'You build the app from source today.' },
+  { title: 'iOS distribution', body: 'Source builds and internal TestFlight are available. Public enrollment and an App Store listing are not available.' },
   { title: 'Packaging', body: 'Drover ships as source and a release wheel. Native packages do not exist.' },
 ];
 ---
@@ -220,6 +219,7 @@ const roadmap = [
           ))
         }
       </div>
+      <p class="fine">Bound per-host credentials are enforced for the issued host ID. They are not cryptographic host identity, RBAC or multitenancy.</p>
     </div>
   </section>
 </BaseLayout>

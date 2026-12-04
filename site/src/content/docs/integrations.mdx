@@ -130,6 +130,15 @@ that fact in session context and continue without inventing profile content.
 
 </div>
 
+## GitHub work delivery
+
+The coordinator keeps durable work intents. In an exact opt-in GitHub delivery
+mapping, GitHub remains authoritative for PR heads, checks and reviews. A
+provider-verified close can send a signed owner wake; the native owner leases,
+re-reads current facts and records its ACK. An owner verdict is separate. The
+coordinator does not merge or deploy, and these limited pilots are not a general
+automation guarantee. Read the public [outcome delivery guide](https://github.com/arniesaha/drover/blob/main/docs/outcome-delivery.md), [verified flow boundaries](https://github.com/arniesaha/drover/blob/main/docs/operations/verified-event-path-boundaries.md), and [GitHub pilot runbook](https://github.com/arniesaha/drover/blob/main/docs/operations/github-acceptance-pilot.md).
+
 ## Hermes
 
 Hermes is **observed**: enable the `hermes` source in the collector configuration. Hermes agents can be **connected** with MCP and the note above. You cannot start Hermes from Drover.

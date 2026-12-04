@@ -1,6 +1,7 @@
 ---
 import '../styles/fonts.css';
 import '../styles/global.css';
+import hero from '../assets/drover-hero.png';
 import Logo from '../components/Logo.astro';
 import { SITE, NAV, LINKS } from '../site';
 
@@ -13,6 +14,7 @@ const { title, description = SITE.description } = Astro.props;
 const fullTitle = title ? `${title} · ${SITE.name}` : `${SITE.name}: ${SITE.tagline}`;
 const path = Astro.url.pathname;
 const canonical = new URL(path, SITE.url).href;
+const socialImage = new URL(hero.src, Astro.url).href;
 const isActive = (href: string) => path === href || path.startsWith(href);
 ---
 
@@ -32,7 +34,13 @@ const isActive = (href: string) => path === href || path.startsWith(href);
     <meta property="og:title" content={fullTitle} />
     <meta property="og:description" content={description} />
     <meta property="og:url" content={canonical} />
-    <meta name="twitter:card" content="summary" />
+    <meta property="og:image" content={socialImage} />
+    <meta property="og:image:alt" content="Drover, a white dog watching over glowing terminals in a mountain landscape" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={fullTitle} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={socialImage} />
+    <meta name="twitter:image:alt" content="Drover, a white dog watching over glowing terminals in a mountain landscape" />
     <script is:inline>
       (function () {
         try {

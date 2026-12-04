@@ -151,5 +151,7 @@ These need a decision before public launch:
 
 - The header mark and favicon are cropped from the README hero artwork by
   `scripts/gen-brand.mjs`. Replace them if a dedicated logo is drawn.
-- No social sharing image is set yet.
-- The iOS section says a public beta is coming soon and has no download link.
+- Social cards use the existing share-compatible hero PNG. Replace it if a
+  dedicated social image is drawn.
+- The iOS app is available as a source build or internal TestFlight build only.
+  Do not add a public invite, badge or store link until it is verified.

@@ -22,17 +22,38 @@ It does not require a Drover cloud service.
 ## Screenshots
 
 <p align="center">
-  <img src="docs/assets/screenshots/ios-fleet.png" alt="Drover fleet view with active sessions and provider capacity" width="160">
-  <img src="docs/assets/screenshots/ios-launch.png" alt="Drover new session controls" width="160">
-  <img src="docs/assets/screenshots/ios-cockpit.png" alt="Drover cockpit view with observed activity and busiest projects" width="160">
-  <img src="docs/assets/screenshots/ios-analytics.png" alt="Drover analytics view with provider capacity and observed usage" width="160">
+  <img src="docs/assets/screenshots/2026-11-26/ios-home-idle-fixture.png" alt="Native Home idle state showing one synthetic Fixture Mac and no running work" width="200">
+  <img src="docs/assets/screenshots/2026-11-26/ios-configuration-findings-fixture.png" alt="Configuration review with an explicitly labelled model-judgment fixture finding" width="200">
+  <img src="docs/assets/screenshots/2026-11-26/ios-configuration-setup-fixture.png" alt="Optional configuration review setup distinguishing permissions from verified readiness" width="200">
 </p>
 
-The dark-mode fleet view groups live work by host and keeps provider capacity
-within reach. The launch sheet selects a host and harness, checks
-authentication, and carries model and reasoning preferences into a new
-session. The cockpit summarizes observed activity and projects, while
-Analytics expands provider-reported quota windows and usage distributions.
+Native iOS simulator captures from November 26, 2026 (UTC), using synthetic
+fixtures. Home shows idle work; optional Configuration review separates model
+suggestions from confirmed faults and permission from readiness. These are UI
+illustrations, not live fleet metrics, production AI results, or outcome
+acceptance evidence. The illustrated application source matches the reviewed
+`7133442d` baseline; see [capture provenance](docs/assets/screenshots/2026-11-26/README.md).
+
+## From sessions to outcomes
+
+The product direction is a durable, self-hostable execution and orchestration
+layer whose harnesses and clients can be replaced. Success means an intended
+result was independently verified, not that a session ended, a ticket closed,
+or tokens were consumed. This is a direction, not a claim that every harness
+already delivers autonomous end-to-end outcomes.
+
+Today Drover provides host-local execution, capability-based adapters, durable
+context, and bounded work coordination. Configured native-owner `local_file`
+canaries have a separate verification and acknowledgement path. For an exact,
+opt-in GitHub delivery mapping, a provider-verified close can separately wake a
+native owner, which re-reads current facts before recording its receipt and
+ACK. An integration owner still reviews and publishes GitHub work; neither
+receipt nor close is merge or deployment authority. OpenClaw collection is not
+a launch adapter; Grokbot orchestration and a managed cloud service are not
+established integrations.
+
+Read [Outcome delivery: current boundaries and acceptance](docs/outcome-delivery.md)
+for what is implemented, what an owner must verify, and what remains a target.
 
 ## How it works
 
@@ -61,10 +82,11 @@ Analytics expands provider-reported quota windows and usage distributions.
     successful terminal verification, the item closes and the hub-native owner
     (`drover:owner/<goal>`) leases, consumes, and acknowledges the delivery wake.
   - For real GitHub-backed workloads, automatic queue admission and execution
-    links dispatch workers commit-only in isolated worktrees, while the integration
-    owner separately reviews and publishes PRs; external-owner lease/consume/ACK
-    tools are not exposed in the current effective OpenClaw catalog, so end-to-end
-    event-to-owner completion remains unproven on GitHub.
+    links dispatch workers commit-only in isolated worktrees. An exact opt-in
+    delivery mapping can wake the native owner for a separately revalidated
+    receipt and ACK after a provider-verified close. The integration owner
+    separately reviews and publishes PRs; no queue receipt or close merges or
+    deploys work, and this limited path is not a general automation guarantee.
 - The **MCP surface** exposes that context to coding agents as `drover_*` tools.
 
 See [Architecture](docs/architecture.md) for the component boundaries and
@@ -183,6 +205,7 @@ device signing, and server configuration.
 ## Documentation
 
 - [Getting Started](docs/getting-started.md)
+- [Outcome Delivery](docs/outcome-delivery.md)
 - [Architecture](docs/architecture.md)
 - [Harness Adapter Architecture](docs/harness-adapter-architecture.md)
 - [ADR 0001: Harness Adapter Capability Registry](docs/adr/0001-harness-adapter-capability-registry.md)
