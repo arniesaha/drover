@@ -17,7 +17,7 @@ animation quality from a still frame, or accepted autonomous outcomes.
   model judgment is labelled as a suggestion, not a confirmed fault. Source
   `f997dab593615ca9b9e89494d98602aa36b79113`,
   `ConfigurationReviewUITests/testAIReviewDetailBackAndRootTabReturn()`,
-  captured 2026-11-26 00:35 UTC. Original attachment
+  captured 2026-11-26 01:35 UTC. Original attachment
   `67A9F858-C4C4-49D1-AC30-5500BB7ABD2A.png`.
 - **Configuration setup fixture** (`ios-configuration-setup-fixture.png`):
   optional AI review; selected files and model availability Not verified,

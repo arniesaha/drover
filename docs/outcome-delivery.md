@@ -1,6 +1,9 @@
 # Outcome delivery
 
 Status: documentation baseline reviewed against `7133442d` on 2026-11-26.
+Current-status note, 2026-12-04: an exact opt-in GitHub delivery map can add a
+separate native receipt wake after a provider-verified close. This does not
+alter the November baseline or establish general GitHub automation.
 This page distinguishes implemented boundaries from product direction. It is
 not a new acceptance API, a release certificate, or evidence that pending work
 has shipped.
@@ -27,9 +30,12 @@ service or verified cloud installation claim.
   does not establish exactly-once execution of arbitrary external actions.
 - Configured `local_file` native-owner canaries have automatic isolated work,
   fresh-worktree verification and owner acknowledgement boundaries.
-- Real GitHub-backed workers execute in isolated worktrees and commit results;
-  the integration owner separately reviews, publishes and accepts the work.
-  Do not generalize the canary proof to all repositories or harnesses.
+- Real GitHub-backed workers execute in isolated worktrees and commit results.
+  An exact opt-in delivery map can append one native receipt wake after a
+  provider-verified close; the native owner re-reads current facts before its
+  deterministic receipt and ACK. The integration owner separately reviews,
+  publishes, merges and deploys work. Do not generalize either bounded path to
+  all repositories or harnesses.
 
 The detailed authority remains [verified event-path boundaries](operations/verified-event-path-boundaries.md),
 [adapter capabilities](harness-adapter-architecture.md), and the

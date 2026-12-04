@@ -44,11 +44,13 @@ already delivers autonomous end-to-end outcomes.
 
 Today Drover provides host-local execution, capability-based adapters, durable
 context, and bounded work coordination. Configured native-owner `local_file`
-canaries have a separate verification and acknowledgement path. Real
-GitHub-backed work still needs an integration owner to review the result,
-resolve authoritative CI evidence and decide acceptance. OpenClaw collection
-is not a launch adapter; Grokbot orchestration and a managed cloud service are
-not established integrations.
+canaries have a separate verification and acknowledgement path. For an exact,
+opt-in GitHub delivery mapping, a provider-verified close can separately wake a
+native owner, which re-reads current facts before recording its receipt and
+ACK. An integration owner still reviews and publishes GitHub work; neither
+receipt nor close is merge or deployment authority. OpenClaw collection is not
+a launch adapter; Grokbot orchestration and a managed cloud service are not
+established integrations.
 
 Read [Outcome delivery: current boundaries and acceptance](docs/outcome-delivery.md)
 for what is implemented, what an owner must verify, and what remains a target.
@@ -80,10 +82,11 @@ for what is implemented, what an owner must verify, and what remains a target.
     successful terminal verification, the item closes and the hub-native owner
     (`drover:owner/<goal>`) leases, consumes, and acknowledges the delivery wake.
   - For real GitHub-backed workloads, automatic queue admission and execution
-    links dispatch workers commit-only in isolated worktrees, while the integration
-    owner separately reviews and publishes PRs; external-owner lease/consume/ACK
-    tools are not exposed in the current effective OpenClaw catalog, so end-to-end
-    event-to-owner completion remains unproven on GitHub.
+    links dispatch workers commit-only in isolated worktrees. An exact opt-in
+    delivery mapping can wake the native owner for a separately revalidated
+    receipt and ACK after a provider-verified close. The integration owner
+    separately reviews and publishes PRs; no queue receipt or close merges or
+    deploys work, and this limited path is not a general automation guarantee.
 - The **MCP surface** exposes that context to coding agents as `drover_*` tools.
 
 See [Architecture](docs/architecture.md) for the component boundaries and
