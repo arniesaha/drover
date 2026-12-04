@@ -38,18 +38,14 @@ final class DemoModeUITests: XCTestCase {
             return
         }
 
-        let cell = app.cells[label]
-        if cell.waitForExistence(timeout: 5) {
-            cell.tap()
-            return
-        }
-
-        let other = app.otherElements[label]
-        guard other.waitForExistence(timeout: 5) else {
+        let floatingTab = app.buttons.matching(
+            NSPredicate(format: "label == %@", label)
+        ).firstMatch
+        guard floatingTab.waitForExistence(timeout: 5) else {
             XCTFail("Expected \(label) floating tab on iPad")
             return
         }
-        other.tap()
+        floatingTab.tap()
     }
 
     @MainActor
