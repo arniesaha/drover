@@ -41,7 +41,9 @@ struct AnalyticsView: View {
                     // Hidden while a reload is in flight: showing a failure and a
                     // spinner at once reads as "it failed again", and a Retry that
                     // stays tappable mid-request just queues duplicate work.
-                    if let busy = store.analyticsError, busy.hasPrefix("Hub busy,") {
+                    if !store.isCockpitAvailable {
+                        AnalyticsUnavailableState()
+                    } else if let busy = store.analyticsError, busy.hasPrefix("Hub busy,") {
                         Label(busy, systemImage: "clock")
                             .droverText(.subtitle)
                     } else if let error = store.analyticsError, !store.isLoadingAnalytics {
@@ -120,6 +122,7 @@ struct AnalyticsView: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
+        .disabled(!store.isCockpitAvailable)
         .accessibilityIdentifier("analytics-filters")
     }
 
@@ -373,6 +376,22 @@ struct AnalyticsView: View {
 private struct ReloadIdentity: Hashable {
     let revision: Int
     let isCockpitAvailable: Bool
+}
+
+private struct AnalyticsUnavailableState: View {
+    var body: some View {
+        CockpitCard {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Analytics unavailable", systemImage: "chart.bar")
+                    .droverText(.h3)
+                Text("This server isn’t reporting analytics. You can still view sessions and control work from Home.")
+                    .droverText(.subtitle)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("analytics-unavailable")
+    }
 }
 
 /// One quota window, with its bar. The cockpit strip shows only the window
