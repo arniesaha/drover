@@ -50,8 +50,9 @@ const shots = [
         <span class="eyebrow">Self-hosted · open source · free</span>
         <h1>Drive your coding-agent fleet <span class="hl">from your pocket.</span></h1>
         <p class="lede">
-          One interface for Claude Code, Codex, Antigravity and DeepSeek Harness, on machines you own.
+          Start coding tasks on your own machines. See what needs you, answer approvals, and continue work across Claude Code, Codex, Antigravity and DeepSeek Harness.
         </p>
+        <p class="fine hero-note">Only Claude Code currently supports routed tool approvals.</p>
         <div class="btn-row">
           <a class="btn" href="/docs/getting-started/">Get started</a>
           <a class="btn ghost" href={LINKS.repo} rel="noopener">GitHub</a>
@@ -187,8 +188,8 @@ const shots = [
           <span class="plane-tag">Context plane · durable memory</span>
           <h3>Facts first.</h3>
           <p>
-            Each event goes to a PostgreSQL control store, then to a DuckLake lake. Reads verify their source, or they
-            refuse.
+            Core state lives in PostgreSQL. You can select DuckLake for analytical facts. OTLP, AgentWeave and Tempo
+            are optional integrations, not core requirements.
           </p>
         </div>
       </div>
@@ -268,8 +269,8 @@ const shots = [
       <span class="eyebrow">iOS app</span>
       <h2>The phone is where you make the next decision.</h2>
       <p class="ios-status">
-        <span class="tag beta">Beta</span>
-        <span>Free. Build it from source today. A public beta is coming soon.</span>
+        <span class="tag optin">Internal</span>
+        <span>Build it from source or use an internal TestFlight build. There is no public invite, badge or App Store listing.</span>
       </p>
       <div class="shots">
         {
@@ -283,7 +284,7 @@ const shots = [
           ))
         }
       </div>
-      <p class="fine center">Real screenshots with demo data.</p>
+      <p class="fine center">Screenshots and the app's built-in Try a demo use synthetic data. They never expose your private hub.</p>
     </div>
   </section>
 
@@ -339,6 +340,9 @@ const shots = [
     font-size: 0.86rem;
     color: var(--muted);
     margin-top: 0.8rem;
+  }
+  .hero-note {
+    margin-top: -0.8rem;
   }
   .hero-art {
     position: relative;
@@ -721,6 +725,14 @@ const shots = [
     }
     .shot:nth-child(even) {
       transform: none;
+    }
+  }
+  @media (max-width: 480px) {
+    .hero {
+      padding-block: 1.5rem 2rem;
+    }
+    .hero-art {
+      max-width: min(58vw, 225px);
     }
   }
 </style>
