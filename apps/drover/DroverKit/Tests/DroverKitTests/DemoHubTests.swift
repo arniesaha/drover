@@ -51,6 +51,19 @@ struct DemoHubTests {
             #expect(host.harnesses.contains("codex"))
         }
 
+        let studio = try #require(snapshot.hosts.first { $0.id == DemoHubData.hostStudio })
+        let codex = try #require(studio.harnessOffers.first { $0.name == "codex" })
+        let claudeCode = try #require(studio.harnessOffers.first { $0.name == "claude-code" })
+        #expect(codex.capabilities.approvals == false)
+        #expect(claudeCode.capabilities.approvals == true)
+
+        let approval = try #require(
+            snapshot.sessions.first { $0.id == DemoHubData.sessionApproval }
+        )
+        #expect(approval.harness == "claude-code")
+        #expect(approval.model == "claude-3-7-sonnet")
+        #expect(approval.attention == .needsApproval)
+
         // Exactly 10 sessions across multiple states
         #expect(snapshot.sessions.count == 10)
 
@@ -226,6 +239,11 @@ struct DemoHubTests {
         let queryResult = try await client.historyPage(filter: HistoryFilter(query: "migration"), cursor: nil)
         #expect(queryResult.items.count >= 1)
         #expect(queryResult.items.allSatisfy { $0.title.lowercased().contains("migration") || ($0.summary?.lowercased().contains("migration") ?? false) })
+        let approval = try #require(
+            queryResult.items.first { $0.id == DemoHubData.sessionApproval }
+        )
+        #expect(approval.harness == "claude-code")
+        #expect(approval.model == "claude-3-7-sonnet")
 
         // State filter
         let finishedResult = try await client.historyPage(filter: HistoryFilter(states: [.finished]), cursor: nil)

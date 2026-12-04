@@ -446,7 +446,10 @@ def test_inventory_collects_all_upload_states_without_a_state_filter():
                     "cfBundleShortVersionString": "2.0",
                     "cfBundleVersion": "30",
                     "platform": "IOS",
-                    "state": {"state": "AWAITING_UPLOAD"},
+                    "state": {
+                        "state": "AWAITING_UPLOAD",
+                        "infos": ["private upload diagnostic"],
+                    },
                 },
             },
             {
@@ -503,6 +506,7 @@ def test_inventory_collects_all_upload_states_without_a_state_filter():
     }
     assert all(call[3] == 2 for call in client.calls)
     assert "private-" not in json.dumps(result)
+    assert "private upload diagnostic" not in json.dumps(result)
 
 
 @pytest.mark.parametrize(

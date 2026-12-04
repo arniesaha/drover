@@ -390,10 +390,10 @@ def inventory(
         upload_state = attributes.get("state")
         if (
             not isinstance(upload_state, dict)
-            or set(upload_state) - {"state", "errors", "warnings"}
+            or set(upload_state) - {"state", "errors", "infos", "warnings"}
             or any(
                 field in upload_state and not isinstance(upload_state[field], list)
-                for field in ("errors", "warnings")
+                for field in ("errors", "infos", "warnings")
             )
             or upload_state.get("state") not in BUILD_UPLOAD_STATES
         ):
