@@ -5,7 +5,7 @@ order: 1
 source: docs/getting-started.md
 ---
 
-Start with one machine. It runs the hub (`drover-server`), a host daemon (`drover-harnessd`) and one harness. Add other hosts after one task works.
+Start with one machine. It runs the hub (`drover-server`), a host daemon (`drover-harnessd`) and one supported harness. The host daemon owns the live agent process and files. The hub keeps durable session state and history for a later session. Add other hosts after one task works.
 
 ## Before you start
 
@@ -104,6 +104,8 @@ Replace `local` with a host id from `/harness/hosts`. If the session does not st
 ```bash
 drover-server setup-check --host HOST --harness HARNESS --project PROJECT
 ```
+
+An adapter can reconnect to its native session only when it advertises native-resume capability. A cross-host or cross-harness handoff starts a new session with bounded context and a brief. It does not migrate a live process or promise identical behavior across adapters.
 
 ## Connect the iOS app
 

@@ -73,7 +73,7 @@ const features: Feature[] = [
     points: [
       'Search and replay the events that the hub ingested.',
       'Get a recall bundle: matches, summaries, project briefs and open loops.',
-      'Continue a session on another host or harness. Drover briefs the new session.',
+      'A cross-host or cross-harness handoff starts a new session with a bounded brief. It is not live process migration.',
       'Each result names its store and the age of its data.',
     ],
     more: { href: '/docs/mcp/', label: 'MCP tools' },
@@ -135,14 +135,15 @@ const features: Feature[] = [
   {
     id: 'continuity',
     icon: 'loop',
-    title: 'Continuity across restarts',
+    title: 'Durable continuity across restarts',
     status: 'today',
-    lede: 'A restart or a closed lid does not lose your work.',
+    lede: 'Durable records and adapter-native resume help a later session pick up the work.',
     points: [
       'The hub writes each event, its payload and its export intent in one transaction.',
-      'A session keeps its native resume identity.',
+      'An adapter keeps a native resume identity only when it declares native-resume capability.',
       'The hub holds a stop request for an offline host until the host confirms it.',
       'The iOS app keeps unsent drafts until it can deliver them.',
+      'This does not provide exactly-once effects, immortal sessions or automatic recovery of every harness.',
     ],
     more: { href: LINKS.doc('session-lifecycle.md'), label: 'Session lifecycle' },
   },

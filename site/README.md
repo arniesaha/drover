@@ -153,5 +153,9 @@ These need a decision before public launch:
   `scripts/gen-brand.mjs`. Replace them if a dedicated logo is drawn.
 - Social cards use the existing share-compatible hero PNG. Replace it if a
   dedicated social image is drawn.
+- Product screenshots in `src/assets/screenshots/` are sanitized built-in demo
+  captures from December 4, 2026. Their source, fixture and old-to-new mapping
+  are in `src/assets/screenshots/README.md`. Do not replace them with private
+  session content or use them as release-distribution evidence.
 - The iOS app is available as a source build or internal TestFlight build only.
   Do not add a public invite, badge or store link until it is verified.

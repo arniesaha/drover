@@ -1,6 +1,6 @@
 ---
 title: Integrations
-description: Connect Drover to Claude Code, Codex and orchestrators such as OpenClaw and Hermes.
+description: Connect supported harnesses and external API or MCP clients to Drover.
 order: 4
 source: docs/integrations.md
 ---
@@ -14,6 +14,8 @@ A tool can relate to Drover in three ways:
 | **Observed** | Drover collects its session logs. | `drover-collect` on the machine with the logs. |
 
 Each MCP connection needs a bearer credential. See [MCP authentication](/docs/mcp/#authentication).
+
+Drover owns neither an external client's planning loop nor a host's process. A supported harness adapter lets the host daemon start and control that harness. An API or MCP client can request work and retrieve bounded context. Native resume is adapter-specific; a cross-harness handoff creates a new session with context rather than migrating a live process.
 
 ## Claude Code
 

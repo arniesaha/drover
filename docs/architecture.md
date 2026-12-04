@@ -1,21 +1,49 @@
 # Architecture
 
-Drover has a command plane for live fleet operations and a context plane for
-durable memory. Production switched to the V2 context architecture in v0.6.2
+Drover is a local-first execution and continuity layer for coding agents. It
+has a command plane for live session operations and a context plane for durable
+state. Production switched to the V2 context architecture in v0.6.2
 on 2026-10-06: PostgreSQL is the operational control store and DuckLake is the
 analytical lake. DuckDB remains a supported compatibility control store and is
 also used for host-local harness spools, but it is not the production analytical
 serving backend.
 
-![Drover architecture](drover-architecture.png)
+```mermaid
+flowchart LR
+  controls[Controls<br/>iOS, web, CLI, API and MCP clients]
+  runtime[Drover API and session runtime<br/>authenticated routing]
+  state[(Owned durable state<br/>PostgreSQL sessions, events and outbox)]
+  hosts[Host daemons<br/>process, terminal and file ownership]
+  harnesses[Supported harnesses and providers<br/>Claude Code, Codex, Antigravity, DeepSeek Harness]
+  optional[Optional external integrations<br/>DuckLake analytics, OTLP, AgentWeave and Tempo]
 
-## Execution, orchestration, and acceptance
+  controls --> runtime
+  runtime <--> state
+  runtime --> hosts
+  hosts --> harnesses
+  runtime -. selected or configured only .-> optional
+```
+
+The diagram names the current boundaries. Controls request work. Hosts own live
+processes and files. Drover retains durable state for the next session.
+DuckLake, OTLP, AgentWeave and Tempo are optional integrations and do not hold
+the core runtime state.
+
+## Execution, continuity, and acceptance
 
 The host daemon owns process execution and local filesystem authority. The hub
-owns durable work/context and routing; an authenticated client or integration
-owner drives orchestration within its granted scope. A harness adapter is an
-execution boundary, not a replacement for work state or acceptance policy.
-Collecting events from another agent system does not grant it launch support.
+owns durable operational state, session history and routing. An authenticated
+client may request operations through the API or MCP surface, but it does not
+become the process owner. A harness adapter is an execution boundary, not a
+replacement for work state or acceptance policy. Collecting events from another
+agent system does not grant it launch support.
+
+Native reconnect and resume are adapter capabilities. A handoff across a host
+or harness starts a new session and supplies bounded context such as a brief,
+recall results and touched files. It is not live process migration, exactly-once
+effect delivery, universal adapter parity or automatic recovery of every
+session. The core does not require AgentWeave, Tempo or external OTLP; those
+are optional diagnostic integrations.
 
 A terminal process status is not an accepted outcome. The separate native-owner
 work → verify → acknowledge flow is bounded to configured `local_file` canaries.
