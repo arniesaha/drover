@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from testflight_api import (
     APPLE_ERROR_CATEGORIES,
     APPLE_ERROR_REASONS,
+    BUILD_UPLOAD_STATES,
     Client,
     InventoryFailure,
     Rejected,
@@ -33,6 +34,7 @@ DIAGNOSTIC_STAGES = frozenset(
         "apps",
         "pre-release-versions",
         "builds",
+        "build-uploads",
         "internal-groups",
         "candidate-app",
         "candidate-build",
@@ -99,7 +101,7 @@ def safe_text(value) -> str:
 
 def allowlisted_record(record: dict) -> dict:
     require(isinstance(record, dict))
-    require(set(record) == {"versions", "builds", "internal_groups"})
+    require(set(record) == {"versions", "builds", "build_uploads", "internal_groups"})
     require(all(isinstance(record[field], list) for field in record))
     versions = []
     for row in record["versions"]:
@@ -118,11 +120,31 @@ def allowlisted_record(record: dict) -> dict:
                 "processing_state": safe_text(row["processing_state"]),
             }
         )
+    build_uploads = []
+    for row in record["build_uploads"]:
+        require(
+            isinstance(row, dict)
+            and set(row) == {"version", "build", "platform", "state"}
+            and row["state"] in BUILD_UPLOAD_STATES
+        )
+        build_uploads.append(
+            {
+                "version": safe_text(row["version"]),
+                "build": safe_text(row["build"]),
+                "platform": safe_text(row["platform"]),
+                "state": row["state"],
+            }
+        )
     groups = []
     for row in record["internal_groups"]:
         require(isinstance(row, dict) and set(row) == {"name"})
         groups.append({"name": safe_text(row["name"])})
-    return {"versions": versions, "builds": builds, "internal_groups": groups}
+    return {
+        "versions": versions,
+        "builds": builds,
+        "build_uploads": build_uploads,
+        "internal_groups": groups,
+    }
 
 
 def write_record(path: Path, record: dict) -> None:

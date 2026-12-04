@@ -331,6 +331,8 @@ class InventoryClient:
                     "attributes": {"name": "Drover Internal", "isInternalGroup": True},
                 }
             ]
+        if path == "/v1/apps/private-app-id/buildUploads":
+            return []
         raise AssertionError(path)
 
 
@@ -353,6 +355,7 @@ def test_inventory_is_get_only_paginated_bounded_and_allowlisted():
             {"version": "1.9", "build": "41", "processing_state": "PROCESSING"},
             {"version": "2.0", "build": "42", "processing_state": "VALID"},
         ],
+        "build_uploads": [],
         "internal_groups": [{"name": "Drover Internal"}],
     }
     assert all(call[3] == 2 for call in client.calls)
@@ -363,6 +366,7 @@ def test_inventory_is_get_only_paginated_bounded_and_allowlisted():
         "/v1/preReleaseVersions",
         "/v1/preReleaseVersions/version-2/builds",
         "/v1/preReleaseVersions/version-1/builds",
+        "/v1/apps/private-app-id/buildUploads",
         "/v1/betaGroups",
     }
 
@@ -412,6 +416,176 @@ def test_inventory_preserves_only_safe_stage_category_and_http_status():
     assert failure.diagnostic_category == "http"
     assert failure.http_status == 403
     assert "private" not in str(failure)
+
+
+class UploadInventoryClient(InventoryClient):
+    def __init__(self, uploads):
+        super().__init__()
+        self.uploads = uploads
+
+    def collection(self, path, **kwargs):
+        if path == "/v1/apps/private-app-id/buildUploads":
+            self.calls.append(
+                (
+                    path,
+                    kwargs.get("params"),
+                    kwargs.get("deadline"),
+                    kwargs.get("max_pages"),
+                )
+            )
+            return self.uploads
+        return super().collection(path, **kwargs)
+
+
+def test_inventory_collects_all_upload_states_without_a_state_filter():
+    client = UploadInventoryClient(
+        [
+            {
+                "id": "private-upload-awaiting",
+                "attributes": {
+                    "cfBundleShortVersionString": "2.0",
+                    "cfBundleVersion": "30",
+                    "platform": "IOS",
+                    "state": {"state": "AWAITING_UPLOAD"},
+                },
+            },
+            {
+                "id": "private-upload-processing",
+                "attributes": {
+                    "cfBundleShortVersionString": "2.0",
+                    "cfBundleVersion": "31",
+                    "platform": "IOS",
+                    "state": {"state": "PROCESSING", "errors": ["private"]},
+                },
+            },
+            {
+                "id": "private-upload-failed",
+                "attributes": {
+                    "cfBundleShortVersionString": "2.0",
+                    "cfBundleVersion": "32",
+                    "platform": "IOS",
+                    "state": {"state": "FAILED", "warnings": ["private"]},
+                },
+            },
+            {
+                "id": "private-upload-complete",
+                "attributes": {
+                    "cfBundleShortVersionString": "2.0",
+                    "cfBundleVersion": "34",
+                    "platform": "IOS",
+                    "state": {"state": "COMPLETE"},
+                },
+            },
+        ]
+    )
+
+    result = inventory(client, "com.arnab.drover", clock=lambda: 0)
+
+    assert result["build_uploads"] == [
+        {
+            "version": "2.0",
+            "build": "30",
+            "platform": "IOS",
+            "state": "AWAITING_UPLOAD",
+        },
+        {"version": "2.0", "build": "31", "platform": "IOS", "state": "PROCESSING"},
+        {"version": "2.0", "build": "32", "platform": "IOS", "state": "FAILED"},
+        {"version": "2.0", "build": "34", "platform": "IOS", "state": "COMPLETE"},
+    ]
+    assert not any(row["build"] == "33" for row in result["build_uploads"])
+    upload_call = next(
+        call
+        for call in client.calls
+        if call[0] == "/v1/apps/private-app-id/buildUploads"
+    )
+    assert upload_call[1] == {
+        "fields[buildUploads]": "cfBundleShortVersionString,cfBundleVersion,platform,state"
+    }
+    assert all(call[3] == 2 for call in client.calls)
+    assert "private-" not in json.dumps(result)
+
+
+@pytest.mark.parametrize(
+    "state",
+    [None, {}, {"state": "INVALID"}, {"state": "private"}],
+)
+def test_inventory_rejects_missing_or_unknown_build_upload_state(state):
+    client = UploadInventoryClient(
+        [
+            {
+                "attributes": {
+                    "cfBundleShortVersionString": "2.0",
+                    "cfBundleVersion": "33",
+                    "platform": "IOS",
+                    "state": state,
+                }
+            }
+        ]
+    )
+
+    with pytest.raises(Rejected, match="build upload state"):
+        inventory(client, "com.arnab.drover", clock=lambda: 0)
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        {
+            "cfBundleVersion": "33",
+            "platform": "IOS",
+            "state": {"state": "COMPLETE"},
+        },
+        {
+            "cfBundleShortVersionString": "2.0",
+            "platform": "IOS",
+            "state": {"state": "COMPLETE"},
+        },
+        {
+            "cfBundleShortVersionString": "2.0",
+            "cfBundleVersion": "33",
+            "state": {"state": "COMPLETE"},
+        },
+    ],
+)
+def test_inventory_rejects_incomplete_build_upload_metadata(attributes):
+    with pytest.raises(Rejected, match="build upload"):
+        inventory(
+            UploadInventoryClient([{"attributes": attributes}]),
+            "com.arnab.drover",
+            clock=lambda: 0,
+        )
+
+
+def test_inventory_fails_closed_when_build_upload_collection_is_incomplete():
+    class IncompleteUploadClient(UploadInventoryClient):
+        def collection(self, path, **kwargs):
+            if path == "/v1/apps/private-app-id/buildUploads":
+                assert kwargs["max_pages"] == 2
+                raise Rejected("ASC collection exceeded page limit")
+            return super().collection(path, **kwargs)
+
+    with pytest.raises(InventoryFailure, match="ASC inventory request failed") as error:
+        inventory(IncompleteUploadClient([]), "com.arnab.drover", clock=lambda: 0)
+
+    assert error.value.inventory_stage == "build-uploads"
+    assert "page limit" not in str(error.value)
+
+
+def test_inventory_fails_closed_when_build_uploads_exceed_record_limit():
+    uploads = [
+        {
+            "attributes": {
+                "cfBundleShortVersionString": "2.0",
+                "cfBundleVersion": str(number),
+                "platform": "IOS",
+                "state": {"state": "COMPLETE"},
+            }
+        }
+        for number in range(51)
+    ]
+
+    with pytest.raises(Rejected, match="build upload limit"):
+        inventory(UploadInventoryClient(uploads), "com.arnab.drover", clock=lambda: 0)
 
 
 class AvailabilityClient:
@@ -771,6 +945,14 @@ def test_inventory_command_writes_only_allowlisted_record(tmp_path, monkeypatch)
         lambda *args, **kwargs: {
             "versions": [{"version": "2.0"}],
             "builds": [{"version": "2.0", "build": "42", "processing_state": "VALID"}],
+            "build_uploads": [
+                {
+                    "version": "2.0",
+                    "build": "42",
+                    "platform": "IOS",
+                    "state": "COMPLETE",
+                }
+            ],
             "internal_groups": [{"name": "Drover Internal"}],
         },
     )
@@ -793,6 +975,14 @@ def test_inventory_command_writes_only_allowlisted_record(tmp_path, monkeypatch)
     assert json.loads(output.read_text()) == {
         "versions": [{"version": "2.0"}],
         "builds": [{"version": "2.0", "build": "42", "processing_state": "VALID"}],
+        "build_uploads": [
+            {
+                "version": "2.0",
+                "build": "42",
+                "platform": "IOS",
+                "state": "COMPLETE",
+            }
+        ],
         "internal_groups": [{"name": "Drover Internal"}],
     }
 
@@ -813,6 +1003,7 @@ def test_inventory_command_rejects_an_unallowlisted_artifact_field(
         lambda *args, **kwargs: {
             "versions": [],
             "builds": [],
+            "build_uploads": [],
             "internal_groups": [],
             "private_api_detail": "must not be written",
         },
