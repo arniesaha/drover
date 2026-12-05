@@ -18,10 +18,12 @@ from testflight_api import (
     APPLE_ERROR_REASONS,
     BUILD_UPLOAD_STATES,
     Client,
+    GetOnlyClient,
     InventoryFailure,
     Rejected,
     candidate_build_availability,
     inventory,
+    public_version_readback,
     prerelease_access_probe,
 )
 
@@ -42,6 +44,16 @@ DIAGNOSTIC_STAGES = frozenset(
         "candidate-group",
         "candidate-group-assignment",
         "candidate-testers",
+        "public-app",
+        "public-versions",
+        "public-build",
+        "public-review-detail",
+        "public-version-localizations",
+        "public-screenshot-sets",
+        "public-screenshots",
+        "public-app-infos",
+        "public-app-info-localizations",
+        "public-age-rating",
         "output",
     }
 )
@@ -267,6 +279,204 @@ def write_candidate_availability(path: Path, record: dict) -> None:
         output.write("\n")
 
 
+PUBLIC_CAPABILITY_STATUSES = frozenset(
+    {"available", "missing", "denied", "not-exposed"}
+)
+
+
+def public_text(value, *, limit=4096):
+    require(
+        isinstance(value, str)
+        and value.strip()
+        and len(value) <= limit
+        and not any(ord(character) < 32 for character in value)
+    )
+    return value
+
+
+def allowlisted_public_readback(record: dict) -> dict:
+    """Copy only public fields; reject accidental credentials or private fields."""
+    require(
+        isinstance(record, dict)
+        and set(record) == {"bundle_id", "versions", "app_info", "age_rating"}
+    )
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,190}", record["bundle_id"] or ""))
+
+    def status(value):
+        require(value in PUBLIC_CAPABILITY_STATUSES)
+        return value
+
+    def localization(row):
+        allowed = {
+            "locale",
+            "description",
+            "subtitle",
+            "keywords",
+            "marketing_url",
+            "support_url",
+            "whats_new",
+            "screenshots",
+        }
+        require(
+            isinstance(row, dict)
+            and "locale" in row
+            and "screenshots" in row
+            and set(row) <= allowed
+        )
+        result = {"locale": public_text(row["locale"], limit=191)}
+        for field in allowed - {"locale", "screenshots"}:
+            if field in row:
+                result[field] = public_text(row[field])
+        shots = row["screenshots"]
+        require(isinstance(shots, dict) and set(shots) == {"status", "sets"})
+        result["screenshots"] = {"status": status(shots["status"]), "sets": []}
+        for item in shots["sets"]:
+            require(
+                isinstance(item, dict) and "device_class" in item and "status" in item
+            )
+            base = {
+                "device_class": public_text(item["device_class"], limit=191),
+                "status": status(item["status"]),
+            }
+            if base["status"] == "available":
+                require(
+                    set(item) == {"device_class", "status", "count", "images"}
+                    and isinstance(item["count"], int)
+                    and not isinstance(item["count"], bool)
+                    and item["count"] == len(item["images"])
+                )
+                images = []
+                for image in item["images"]:
+                    require(
+                        isinstance(image, dict)
+                        and set(image)
+                        == {"filename", "width", "height", "upload_state"}
+                    )
+                    require(
+                        all(
+                            isinstance(image[key], int)
+                            and not isinstance(image[key], bool)
+                            and 0 < image[key] <= 20000
+                            for key in ("width", "height")
+                        )
+                    )
+                    images.append(
+                        {
+                            "filename": public_text(image["filename"], limit=191),
+                            "width": image["width"],
+                            "height": image["height"],
+                            "upload_state": public_text(
+                                image["upload_state"], limit=191
+                            ),
+                        }
+                    )
+                base |= {"count": item["count"], "images": images}
+            else:
+                require(set(item) == {"device_class", "status"})
+            result["screenshots"]["sets"].append(base)
+        return result
+
+    versions = []
+    require(isinstance(record["versions"], list) and len(record["versions"]) <= 20)
+    for row in record["versions"]:
+        require(
+            isinstance(row, dict)
+            and set(row)
+            == {"version", "status", "release_type", "build", "review", "localizations"}
+        )
+        build, review = row["build"], row["review"]
+        require(
+            isinstance(build, dict)
+            and "status" in build
+            and isinstance(review, dict)
+            and "status" in review
+        )
+        clean_build = {"status": status(build["status"])}
+        if clean_build["status"] == "available":
+            require(set(build) == {"status", "version"})
+            clean_build["version"] = public_text(build["version"], limit=191)
+        else:
+            require(set(build) == {"status"})
+        clean_review = {"status": status(review["status"])}
+        if clean_review["status"] == "available":
+            require(
+                set(review)
+                == {
+                    "status",
+                    "notes",
+                    "contact_details_present",
+                    "demo_credentials_present",
+                }
+            )
+            require(review["notes"] is None or isinstance(review["notes"], str))
+            require(
+                isinstance(review["contact_details_present"], bool)
+                and isinstance(review["demo_credentials_present"], bool)
+            )
+            clean_review |= {
+                "notes": (
+                    None if review["notes"] is None else public_text(review["notes"])
+                ),
+                "contact_details_present": review["contact_details_present"],
+                "demo_credentials_present": review["demo_credentials_present"],
+            }
+        else:
+            require(set(review) == {"status"})
+        require(
+            isinstance(row["localizations"], list) and len(row["localizations"]) <= 100
+        )
+        versions.append(
+            {
+                "version": public_text(row["version"], limit=191),
+                "status": public_text(row["status"], limit=191),
+                "release_type": public_text(row["release_type"], limit=191),
+                "build": clean_build,
+                "review": clean_review,
+                "localizations": [localization(item) for item in row["localizations"]],
+            }
+        )
+
+    info = record["app_info"]
+    require(
+        isinstance(info, dict)
+        and set(info) == {"status", "localizations"}
+        and isinstance(info["localizations"], list)
+    )
+    info_localizations = []
+    for row in info["localizations"]:
+        allowed = {"locale", "name", "subtitle", "privacy_policy_url"}
+        require(isinstance(row, dict) and "locale" in row and set(row) <= allowed)
+        clean = {"locale": public_text(row["locale"], limit=191)}
+        for field in allowed - {"locale"}:
+            if field in row:
+                clean[field] = public_text(row[field])
+        info_localizations.append(clean)
+    age = record["age_rating"]
+    require(
+        isinstance(age, dict)
+        and set(age) == {"status", "present"}
+        and isinstance(age["present"], bool)
+    )
+    return {
+        "bundle_id": record["bundle_id"],
+        "versions": versions,
+        "app_info": {
+            "status": status(info["status"]),
+            "localizations": info_localizations,
+        },
+        "age_rating": {"status": status(age["status"]), "present": age["present"]},
+    }
+
+
+def write_public_readback(path: Path, record: dict) -> None:
+    require(path.is_absolute() and path.parent.is_dir() and not path.exists())
+    record = allowlisted_public_readback(record)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+        json.dump(record, output, sort_keys=True, separators=(",", ":"))
+        output.write("\n")
+
+
 def main(argv=None):
     parser = Parser(
         description="Read existing iOS TestFlight inventory without mutation."
@@ -279,6 +489,7 @@ def main(argv=None):
     parser.add_argument("--diagnostic-output", type=Path)
     parser.add_argument("--prerelease-access-probe", action="store_true")
     parser.add_argument("--candidate-build-availability", action="store_true")
+    parser.add_argument("--public-version-readback", action="store_true")
     parser.add_argument("--candidate-version")
     parser.add_argument("--candidate-build")
     parser.add_argument("--internal-group")
@@ -298,12 +509,19 @@ def main(argv=None):
         )
         stage = "credential"
         private_file(args.private_key)
-        stage = "client"
-        client = Client(args.private_key, args.api_key_id, args.api_issuer)
         stage = "inventory"
         require(
-            not (args.prerelease_access_probe and args.candidate_build_availability)
+            sum(
+                (
+                    args.prerelease_access_probe,
+                    args.candidate_build_availability,
+                    args.public_version_readback,
+                )
+            )
+            <= 1
         )
+        stage = "client"
+        client = Client(args.private_key, args.api_key_id, args.api_issuer)
         if args.prerelease_access_probe:
             require(
                 not any(
@@ -341,6 +559,22 @@ def main(argv=None):
             )
             stage = "output"
             write_candidate_availability(args.output, availability)
+            return
+        if args.public_version_readback:
+            require(
+                not any(
+                    (
+                        args.candidate_version,
+                        args.candidate_build,
+                        args.internal_group,
+                        args.expected_key_id,
+                        args.expected_key_id_env,
+                    )
+                )
+            )
+            readback = public_version_readback(GetOnlyClient(client), args.bundle_id)
+            stage = "output"
+            write_public_readback(args.output, readback)
             return
         require(
             not any((args.candidate_version, args.candidate_build, args.internal_group))

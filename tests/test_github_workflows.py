@@ -103,6 +103,12 @@ def test_app_store_inventory_is_manual_main_only_and_get_only():
     assert set(workflow["on"]) == {"workflow_dispatch"}
     dispatch = workflow["on"]["workflow_dispatch"]
     assert dispatch["inputs"]["prerelease_access_probe"]["type"] == "boolean"
+    assert dispatch["inputs"]["public_version_readback"] == {
+        "description": "Read saved public App Store version metadata with GET-only reads",
+        "required": "false",
+        "default": "false",
+        "type": "boolean",
+    }
     assert "expected_key_id" not in dispatch["inputs"]
     assert workflow["permissions"] == {"contents": "read"}
     assert set(workflow["jobs"]) == {"inventory"}
@@ -150,12 +156,27 @@ def test_app_store_inventory_is_manual_main_only_and_get_only():
     assert probe["env"]["EXPECTED_KEY_ID"] == (
         "${{ secrets.DROVER_APPSTORE_EXPECTED_KEY_ID }}"
     )
+    public = next(
+        step
+        for step in job["steps"]
+        if step.get("name") == "Read saved public App Store version metadata"
+    )
+    assert (
+        public["if"]
+        == "${{ inputs.public_version_readback && !inputs.prerelease_access_probe && !inputs.candidate_build_availability }}"
+    )
+    assert "--public-version-readback" in public["run"]
+    assert set(public["env"]) == {
+        "DROVER_APPSTORE_API_KEY_ID",
+        "DROVER_APPSTORE_API_ISSUER_ID",
+    }
     upload = next(
         step
         for step in job["steps"]
         if step.get("name") == "Upload sanitized inventory"
     )
     assert "app-store-connect-inventory-diagnostic.json" in upload["with"]["path"]
+    assert "app-store-connect-public-version-readback.json" in upload["with"]["path"]
     assert any(
         step.get("name") == "Remove transient ASC credential"
         and step.get("if") == "always()"

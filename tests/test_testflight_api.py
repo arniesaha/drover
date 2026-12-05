@@ -8,11 +8,13 @@ from pathlib import Path
 import pytest
 from ios.testflight_api import (
     Client,
+    GetOnlyClient,
     InventoryFailure,
     Rejected,
     candidate_build_availability,
     distribute,
     inventory,
+    public_version_readback,
     prerelease_access_probe,
     token,
 )
@@ -369,6 +371,187 @@ def test_inventory_is_get_only_paginated_bounded_and_allowlisted():
         "/v1/apps/private-app-id/buildUploads",
         "/v1/betaGroups",
     }
+
+
+class PublicReadbackTransport:
+    def __init__(self, *, versions=True, screenshot_status=None):
+        self.calls, self.versions, self.screenshot_status = (
+            [],
+            versions,
+            screenshot_status,
+        )
+
+    def collection(self, path, *, params=None, deadline, max_pages=None):
+        self.calls.append(("collection", path, params, max_pages))
+        responses = {
+            "/v1/apps": [{"id": "private-app-id"}],
+            "/v1/apps/private-app-id/appStoreVersions": (
+                [
+                    {
+                        "id": "private-version-id",
+                        "attributes": {
+                            "versionString": "1.2.3",
+                            "appStoreState": "READY_FOR_SALE",
+                            "releaseType": "MANUAL",
+                        },
+                    }
+                ]
+                if self.versions
+                else []
+            ),
+            "/v1/appStoreVersions/private-version-id/appStoreVersionLocalizations": [
+                {
+                    "id": "private-localization-id",
+                    "attributes": {
+                        "locale": "en-US",
+                        "description": "Public description",
+                        "subtitle": "Public subtitle",
+                        "keywords": "public,keywords",
+                        "marketingUrl": "https://example.com/marketing",
+                        "supportUrl": "https://example.com/support",
+                        "versionWhatsNew": "Public what's new",
+                    },
+                }
+            ],
+            "/v1/appScreenshotSets/private-set-id/appScreenshots": [
+                {
+                    "id": "private-shot-id",
+                    "attributes": {
+                        "fileName": "private/screenshot.png",
+                        "imageAsset": {
+                            "width": 1290,
+                            "height": 2796,
+                            "templateUrl": "https://private.example/signed",
+                        },
+                        "assetDeliveryState": {"state": "COMPLETE"},
+                        "assetToken": "PRIVATE_KEY_TOKEN",
+                    },
+                }
+            ],
+            "/v1/apps/private-app-id/appInfos": [{"id": "private-info-id"}],
+            "/v1/appInfos/private-info-id/appInfoLocalizations": [
+                {
+                    "attributes": {
+                        "locale": "en-US",
+                        "name": "Drover",
+                        "subtitle": "Public app subtitle",
+                        "privacyPolicyUrl": "https://example.com/privacy",
+                    }
+                }
+            ],
+        }
+        if (
+            path
+            == "/v1/appStoreVersionLocalizations/private-localization-id/appScreenshotSets"
+        ):
+            if self.screenshot_status:
+                raise Rejected(
+                    "private screenshot response",
+                    diagnostic_category="http",
+                    http_status=self.screenshot_status,
+                )
+            return [
+                {
+                    "id": "private-set-id",
+                    "attributes": {"screenshotDisplayType": "APP_IPHONE_67"},
+                }
+            ]
+        return responses[path]
+
+    def request(self, method, path, *, deadline):
+        self.calls.append((method, path, None, None))
+        responses = {
+            "/v1/appStoreVersions/private-version-id/build": {
+                "data": {"attributes": {"version": "42"}}
+            },
+            "/v1/appStoreVersions/private-version-id/appStoreReviewDetail": {
+                "data": {
+                    "attributes": {
+                        "notes": "Public review notes",
+                        "contactEmail": "PRIVATE_CONTACT",
+                        "demoAccountPassword": "PRIVATE_PASSWORD",
+                        "attachmentFile": "https://private.example/attachment",
+                    }
+                }
+            },
+            "/v1/appInfos/private-info-id/ageRatingDeclaration": {
+                "data": {"attributes": {"private": "not exported"}}
+            },
+        }
+        return responses[path]
+
+
+def test_public_readback_is_get_only_bounded_and_redacts_private_fields(tmp_path):
+    transport = PublicReadbackTransport()
+    result = public_version_readback(
+        GetOnlyClient(transport), "com.arnab.drover", clock=lambda: 0
+    )
+
+    assert result["versions"][0]["build"] == {"status": "available", "version": "42"}
+    assert result["versions"][0]["review"] == {
+        "status": "available",
+        "notes": "Public review notes",
+        "contact_details_present": True,
+        "demo_credentials_present": True,
+    }
+    image = result["versions"][0]["localizations"][0]["screenshots"]["sets"][0][
+        "images"
+    ][0]
+    assert image == {
+        "filename": "redacted-filename",
+        "width": 1290,
+        "height": 2796,
+        "upload_state": "COMPLETE",
+    }
+    assert result["app_info"]["localizations"][0]["name"] == "Drover"
+    assert result["age_rating"] == {"status": "available", "present": True}
+    assert all(call[0] in {"GET", "collection"} for call in transport.calls)
+    assert all(call[3] in {None, 1, 2} for call in transport.calls)
+    rendered = json.dumps(result)
+    for secret in (
+        "PRIVATE_CONTACT",
+        "PRIVATE_PASSWORD",
+        "private.example",
+        "PRIVATE_KEY_TOKEN",
+        "private-app-id",
+    ):
+        assert secret not in rendered
+    from ios import testflight_inventory as command
+
+    artifact = tmp_path / "public-readback.json"
+    command.write_public_readback(artifact, result)
+    assert json.loads(artifact.read_text()) == result
+    with pytest.raises(command.Rejected):
+        command.allowlisted_public_readback(result | {"private_key": "PRIVATE_KEY"})
+
+
+def test_public_readback_handles_empty_versions_optional_denial_and_exact_app():
+    empty = PublicReadbackTransport(versions=False)
+    assert (
+        public_version_readback(
+            GetOnlyClient(empty), "com.arnab.drover", clock=lambda: 0
+        )["versions"]
+        == []
+    )
+    denied = PublicReadbackTransport(screenshot_status=403)
+    result = public_version_readback(
+        GetOnlyClient(denied), "com.arnab.drover", clock=lambda: 0
+    )
+    assert result["versions"][0]["localizations"][0]["screenshots"] == {
+        "status": "denied",
+        "sets": [],
+    }
+
+    class Ambiguous(PublicReadbackTransport):
+        def collection(self, path, **kwargs):
+            if path == "/v1/apps":
+                return [{"id": "one"}, {"id": "two"}]
+            return super().collection(path, **kwargs)
+
+    with pytest.raises(Rejected, match="public app record"):
+        public_version_readback(
+            GetOnlyClient(Ambiguous()), "com.arnab.drover", clock=lambda: 0
+        )
 
 
 @pytest.mark.parametrize(
@@ -1296,7 +1479,7 @@ def test_inventory_workflow_candidate_availability_is_main_only_and_get_only():
     )
     assert (
         step["if"]
-        == "${{ inputs.candidate_build_availability && !inputs.prerelease_access_probe }}"
+        == "${{ inputs.candidate_build_availability && !inputs.prerelease_access_probe && !inputs.public_version_readback }}"
     )
     assert "--candidate-build-availability" in step["run"]
     assert "--candidate-version" in step["run"]
