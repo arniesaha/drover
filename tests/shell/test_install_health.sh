@@ -144,10 +144,12 @@ export FIXTURE_WHEEL_SHA="$WHEEL_SHA" FIXTURE_LOCK_SHA="$LOCK_SHA"
 printf '%s\n' \
   '#!/usr/bin/env bash' \
   'set -eu' \
-  'url=""; output=""' \
+  'url=""; output=""; body=""' \
   'while [ "$#" -gt 0 ]; do' \
   '  case "$1" in' \
   '    -o) output="$2"; shift 2 ;;' \
+  '    -d) body="$2"; shift 2 ;;' \
+  '    -H) shift 2 ;;' \
   '    --max-time) shift 2 ;;' \
   '    -f*|-s*) shift ;;' \
   '    *) url="$1"; shift ;;' \
@@ -167,6 +169,11 @@ printf '%s\n' \
   '  http://100.64.0.10:7080/healthz)' \
   '    printf "%s\n" "$url" >> "$FIXTURE_CURL_LOG"' \
   '    printf 204' \
+  '    ;;' \
+  '  http://100.64.0.10:7080/harness/probe) printf "{\"reachable\":true}" ;;' \
+  '  http://100.64.0.10:7080/auth/pair)' \
+  '    case "$body" in *FIRST-HOST*) ;; *) exit 1 ;; esac' \
+  '    printf "{\"token\":\"test-host-token\",\"host_id\":\"installer-host\",\"scope\":\"host\"}"' \
   '    ;;' \
   '  *) exit 1 ;;' \
   'esac' > "$FAKE_BIN/curl"
@@ -193,6 +200,22 @@ chmod +x "$FAKE_BIN/uv"
 printf '%s\n' \
   '#!/usr/bin/env bash' \
   'set -eu' \
+  'if [ "${1:-}" = "-m" ] && [ "${2:-}" = "http.server" ]; then exit 0; fi' \
+  'if [ "${1:-}" = "-c" ]; then' \
+  '  if [ "$#" -eq 3 ]; then' \
+  '    credential="$(cat)"' \
+  '    printf "DROVER_API_TOKEN=%s\\n" "$credential" > "$3"' \
+  '    chmod 600 "$3"' \
+  '  else' \
+  '    case "$2" in' \
+  '      *host_id*) printf "installer-host\\n" ;;' \
+  '      *scope*) printf "host\\n" ;;' \
+  '      *token*) printf "test-host-token\\n" ;;' \
+  '      *) exit 1 ;;' \
+  '    esac' \
+  '  fi' \
+  '  exit 0' \
+  'fi' \
   'if [ "$1" != "-" ]; then exit 1; fi' \
   'shift' \
   'if [ "$#" -eq 0 ]; then exit 0; fi' \
@@ -215,6 +238,11 @@ printf '%s\n' \
   '#!/usr/bin/env bash' \
   'case "${1:-}" in' \
   '  --version) printf "0.0.0\n" ;;' \
+  '  pair-host)' \
+  '    if [ "${2:-}" = "--help" ]; then printf "%s\n" "--join-url"; exit 0; fi' \
+  '    [ "${2:-}" = "--name" ] && [ "${4:-}" = "--join-url" ] || exit 2' \
+  '    printf "drover://100.64.0.10:7080?v=1&code=FIRST-HOST\n"' \
+  '    ;;' \
   '  control-store) [ "${2:-}" = "init" ] && [ "${3:-}" = "--help" ] && exit 0; exit 1 ;;' \
   '  *) exit 0 ;;' \
   'esac' > "$FAKE_BIN/drover-server"
@@ -225,6 +253,9 @@ chmod +x "$FAKE_BIN/launchctl"
 
 printf '%s\n' '#!/usr/bin/env bash' 'exit 0' > "$FAKE_BIN/sleep"
 chmod +x "$FAKE_BIN/sleep"
+
+printf '%s\n' '#!/usr/bin/env bash' 'printf "installer-host\\n"' > "$FAKE_BIN/hostname"
+chmod +x "$FAKE_BIN/hostname"
 
 OUT="$(HOME="$HOME_DIR" PATH="$FAKE_BIN:$PATH" DROVER_OS=darwin \
   bash "$REMOTE/install.sh" --version 0.0.0 --url 100.64.0.10:7080 2>&1)"
