@@ -430,11 +430,33 @@ def test_dashboard_json_continuity_row():
         and "drover_metrics_audit_cache_stale" in target["expr"]
         for target in coverage["targets"]
     )
+
+    def assert_neutral_unknown(panel):
+        defaults = panel["fieldConfig"]["defaults"]
+        assert defaults["noValue"] == "Unknown"
+        assert [
+            mapping["options"]
+            for mapping in defaults["mappings"]
+            if mapping["type"] == "special"
+        ] == [
+            {"match": "null", "result": {"text": "Unknown", "color": "gray"}},
+            {"match": "nan", "result": {"text": "Unknown", "color": "gray"}},
+        ]
+
+    age = next(
+        panel for panel in panels if panel["title"] == "Last Successful Audit Age"
+    )
+    assert_neutral_unknown(age)
     quality = next(
         panel for panel in panels if panel["title"] == "Overall Cached Quality"
     )
     assert quality["fieldConfig"]["defaults"]["unit"] == "percentunit"
-    assert quality["fieldConfig"]["defaults"]["noValue"].startswith("Unknown")
+    assert quality["fieldConfig"]["defaults"]["thresholds"]["steps"] == [
+        {"color": "red", "value": None},
+        {"color": "yellow", "value": 0.7},
+        {"color": "green", "value": 0.9},
+    ]
+    assert_neutral_unknown(quality)
     assert quality["targets"][0]["expr"] == (
         'drover_quality_score{category="overall",job=~"$job"} '
         "unless on(job, instance) "

@@ -48,9 +48,8 @@ jq --rawfile dashboard deploy/grafana/drover-pipeline-observatory.json \
   kubectl -n "$namespace" patch configmap "$configmap" --type merge --patch-file /dev/stdin
 ~~~
 
-The JSON keeps the canonical `drover-pipeline-observatory` UID. Replacing the
-same key (for example, the local Nexus-named key above) lets Grafana provisioning
-migrate the legacy Nexus UID without retaining a second dashboard key, deleting
-the ConfigMap, or losing unrelated data. Check the provisioning controller/logs
-after the owner applies the patch; this source change is not evidence of a live
-Grafana update.
+The JSON keeps the canonical `drover-pipeline-observatory` UID and canonical
+dashboard URL while preserving the ConfigMap identity and unrelated keys.
+Provisioners can retain a legacy Nexus UID database entry even after this same-key
+replacement. Verify the provisioner result and any old entry separately; this
+source change neither deletes it nor authorizes a cleanup, restart, or data loss.
