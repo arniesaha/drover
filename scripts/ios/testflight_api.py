@@ -1,6 +1,7 @@
 """Bounded ASC processing/compliance/internal distribution; never log API bodies."""
 
 import base64
+import hashlib
 import hmac
 import json
 import re
@@ -283,20 +284,29 @@ def _inventory_text(value, field):
     return value
 
 
-def _public_text(value, field, *, limit=4096):
+def _public_text(value, field, *, limit=4096, multiline=False, allow_blank=False):
     if (
         not isinstance(value, str)
-        or not value.strip()
+        or (not allow_blank and not value.strip())
         or len(value) > limit
-        or any(ord(character) < 32 for character in value)
+        or any(
+            ord(character) < 32 and (not multiline or character not in "\n\r\t")
+            for character in value
+        )
     ):
         raise Rejected(f"ASC public metadata {field} is incomplete")
     return value
 
 
-def _public_optional_text(attributes, field, *, limit=4096):
+def _public_optional_text(attributes, field, *, limit=4096, multiline=False):
     value = attributes.get(field)
-    return None if value is None else _public_text(value, field, limit=limit)
+    return (
+        None
+        if value is None
+        else _public_text(
+            value, field, limit=limit, multiline=multiline, allow_blank=True
+        )
+    )
 
 
 def _public_optional(reader, stage, operation):
@@ -378,7 +388,12 @@ def public_version_readback(
         build_status, build = read(
             "public-build", f"/v1/appStoreVersions/{version_id}/build"
         )
-        build_data = build.get("data") if isinstance(build, dict) else None
+        if build_status == "available":
+            if not isinstance(build, dict) or set(build) - {"data", "links", "meta"}:
+                raise Rejected("ASC public build response is malformed")
+            build_data = build.get("data")
+        else:
+            build_data = None
         if build_status == "available" and build_data is not None:
             if not isinstance(build_data, dict) or not isinstance(
                 build_data.get("attributes"), dict
@@ -399,27 +414,47 @@ def public_version_readback(
             "public-review-detail",
             f"/v1/appStoreVersions/{version_id}/appStoreReviewDetail",
         )
-        review_data = review.get("data") if isinstance(review, dict) else None
+        if review_status == "available":
+            if not isinstance(review, dict) or set(review) - {"data", "links", "meta"}:
+                raise Rejected("ASC public review response is malformed")
+            review_data = review.get("data")
+        else:
+            review_data = None
         if review_status == "available" and review_data is not None:
             if not isinstance(review_data, dict) or not isinstance(
                 review_data.get("attributes"), dict
             ):
                 raise Rejected("ASC public review metadata is incomplete")
             review_attributes = review_data["attributes"]
+            notes = review_attributes.get("notes")
+            if notes is not None:
+                _public_text(notes, "review notes", multiline=True, allow_blank=True)
+            contacts = {
+                f"{field}_present": isinstance(review_attributes.get(source), str)
+                and bool(review_attributes[source].strip())
+                for field, source in (
+                    ("contact_first_name", "contactFirstName"),
+                    ("contact_last_name", "contactLastName"),
+                    ("contact_phone", "contactPhone"),
+                    ("contact_email", "contactEmail"),
+                )
+            }
+            required = review_attributes.get("demoAccountRequired")
+            if required is not None and not isinstance(required, bool):
+                raise Rejected("ASC public review metadata is incomplete")
             version["review"] = {
                 "status": "available",
-                "notes": _public_optional_text(review_attributes, "notes"),
-                "contact_details_present": any(
-                    isinstance(review_attributes.get(field), str)
-                    and bool(review_attributes[field].strip())
-                    for field in (
-                        "contactFirstName",
-                        "contactLastName",
-                        "contactPhone",
-                        "contactEmail",
-                    )
+                "notes_present": notes is not None,
+                "notes_length": len(notes) if isinstance(notes, str) else 0,
+                "notes_sha256": (
+                    hashlib.sha256(notes.encode("utf-8")).hexdigest()
+                    if isinstance(notes, str)
+                    else None
                 ),
-                "demo_credentials_present": any(
+                **contacts,
+                "contact_details_complete": all(contacts.values()),
+                "demo_account_required": required,
+                "demo_credentials_complete": all(
                     isinstance(review_attributes.get(field), str)
                     and bool(review_attributes[field].strip())
                     for field in ("demoAccountName", "demoAccountPassword")
@@ -446,13 +481,14 @@ def public_version_readback(
             rendered = {"locale": _public_text(details.get("locale"), "locale")}
             for source, target in (
                 ("description", "description"),
-                ("subtitle", "subtitle"),
                 ("keywords", "keywords"),
                 ("marketingUrl", "marketing_url"),
                 ("supportUrl", "support_url"),
-                ("versionWhatsNew", "whats_new"),
+                ("whatsNew", "whats_new"),
             ):
-                value = _public_optional_text(details, source)
+                value = _public_optional_text(
+                    details, source, multiline=source in {"description", "whatsNew"}
+                )
                 if value is not None:
                     rendered[target] = value
             screenshot_status, sets = _public_optional(
@@ -512,14 +548,11 @@ def public_version_readback(
                             raise Rejected(
                                 "ASC public screenshot metadata is incomplete"
                             )
-                        filename = _public_text(
-                            attributes.get("fileName"), "screenshot filename", limit=191
-                        )
-                        if "/" in filename or "\\" in filename or "://" in filename:
-                            filename = "redacted-filename"
                         width, height = asset.get("width"), asset.get("height")
                         if not all(
-                            isinstance(value, int) and 0 < value <= 20000
+                            isinstance(value, int)
+                            and not isinstance(value, bool)
+                            and 0 < value <= 20000
                             for value in (width, height)
                         ):
                             raise Rejected(
@@ -527,7 +560,9 @@ def public_version_readback(
                             )
                         items.append(
                             {
-                                "filename": filename,
+                                "filename_present": isinstance(
+                                    attributes.get("fileName"), str
+                                ),
                                 "width": width,
                                 "height": height,
                                 "upload_state": _public_text(
@@ -560,15 +595,32 @@ def public_version_readback(
             max_pages=1,
         ),
     )
-    app_info = {"status": info_status, "localizations": []}
-    age_rating = {"status": info_status, "present": False}
+    app_info = {"status": info_status, "records": []}
     if info_status == "available":
         if not infos:
-            app_info["status"] = age_rating["status"] = "missing"
-        elif len(infos) != 1 or not isinstance(infos[0], dict):
-            raise Rejected("ASC app info record is ambiguous")
-        else:
-            info_id = _inventory_text(infos[0].get("id"), "app info")
+            app_info["status"] = "missing"
+        for info in infos:
+            if not isinstance(info, dict) or not isinstance(
+                info.get("attributes"), dict
+            ):
+                raise Rejected("ASC app info record is incomplete")
+            info_id = _inventory_text(info.get("id"), "app info")
+            info_attributes = info["attributes"]
+            record = {
+                "localizations": [],
+                "age_rating": {
+                    "status": "missing",
+                    "present": False,
+                    "selections_inventoried": False,
+                },
+            }
+            for source, target in (
+                ("appStoreState", "app_store_state"),
+                ("state", "state"),
+            ):
+                value = _public_optional_text(info_attributes, source)
+                if value is not None:
+                    record[target] = value
             info_localizations = collect(
                 "public-app-info-localizations",
                 f"/v1/appInfos/{info_id}/appInfoLocalizations",
@@ -593,20 +645,21 @@ def public_version_readback(
                     value = _public_optional_text(attributes, source)
                     if value is not None:
                         row[target] = value
-                app_info["localizations"].append(row)
-            app_info["localizations"].sort(key=lambda row: row["locale"])
+                record["localizations"].append(row)
+            record["localizations"].sort(key=lambda row: row["locale"])
             age_status, age = read(
                 "public-age-rating", f"/v1/appInfos/{info_id}/ageRatingDeclaration"
             )
-            age_rating = {
+            record["age_rating"] = {
                 "status": age_status,
                 "present": bool(isinstance(age, dict) and age.get("data") is not None),
+                "selections_inventoried": False,
             }
+            app_info["records"].append(record)
     return {
         "bundle_id": bundle_id,
         "versions": versions,
         "app_info": app_info,
-        "age_rating": age_rating,
     }
 
 

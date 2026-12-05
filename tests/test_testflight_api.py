@@ -404,12 +404,11 @@ class PublicReadbackTransport:
                     "id": "private-localization-id",
                     "attributes": {
                         "locale": "en-US",
-                        "description": "Public description",
-                        "subtitle": "Public subtitle",
+                        "description": "Public description\nwith a second line",
                         "keywords": "public,keywords",
                         "marketingUrl": "https://example.com/marketing",
                         "supportUrl": "https://example.com/support",
-                        "versionWhatsNew": "Public what's new",
+                        "whatsNew": "Public what's new\nwith details",
                     },
                 }
             ],
@@ -428,7 +427,15 @@ class PublicReadbackTransport:
                     },
                 }
             ],
-            "/v1/apps/private-app-id/appInfos": [{"id": "private-info-id"}],
+            "/v1/apps/private-app-id/appInfos": [
+                {
+                    "id": "private-info-id",
+                    "attributes": {
+                        "appStoreState": "READY_FOR_SALE",
+                        "state": "PUBLISHED",
+                    },
+                }
+            ],
             "/v1/appInfos/private-info-id/appInfoLocalizations": [
                 {
                     "attributes": {
@@ -470,6 +477,7 @@ class PublicReadbackTransport:
                         "notes": "Public review notes",
                         "contactEmail": "PRIVATE_CONTACT",
                         "demoAccountPassword": "PRIVATE_PASSWORD",
+                        "demoAccountRequired": True,
                         "attachmentFile": "https://private.example/attachment",
                     }
                 }
@@ -490,21 +498,36 @@ def test_public_readback_is_get_only_bounded_and_redacts_private_fields(tmp_path
     assert result["versions"][0]["build"] == {"status": "available", "version": "42"}
     assert result["versions"][0]["review"] == {
         "status": "available",
-        "notes": "Public review notes",
-        "contact_details_present": True,
-        "demo_credentials_present": True,
+        "notes_present": True,
+        "notes_length": 19,
+        "notes_sha256": "72507d4a41769e514507e1ff9e1d8f389ffd577b09f40809cb137ac89101bbd0",
+        "contact_first_name_present": False,
+        "contact_last_name_present": False,
+        "contact_phone_present": False,
+        "contact_email_present": True,
+        "contact_details_complete": False,
+        "demo_account_required": True,
+        "demo_credentials_complete": False,
     }
     image = result["versions"][0]["localizations"][0]["screenshots"]["sets"][0][
         "images"
     ][0]
     assert image == {
-        "filename": "redacted-filename",
+        "filename_present": True,
         "width": 1290,
         "height": 2796,
         "upload_state": "COMPLETE",
     }
-    assert result["app_info"]["localizations"][0]["name"] == "Drover"
-    assert result["age_rating"] == {"status": "available", "present": True}
+    assert (
+        result["versions"][0]["localizations"][0]["description"]
+        == "Public description\nwith a second line"
+    )
+    assert result["app_info"]["records"][0]["localizations"][0]["name"] == "Drover"
+    assert result["app_info"]["records"][0]["age_rating"] == {
+        "status": "available",
+        "present": True,
+        "selections_inventoried": False,
+    }
     assert all(call[0] in {"GET", "collection"} for call in transport.calls)
     assert all(call[3] in {None, 1, 2} for call in transport.calls)
     rendered = json.dumps(result)
@@ -551,6 +574,70 @@ def test_public_readback_handles_empty_versions_optional_denial_and_exact_app():
     with pytest.raises(Rejected, match="public app record"):
         public_version_readback(
             GetOnlyClient(Ambiguous()), "com.arnab.drover", clock=lambda: 0
+        )
+
+
+def test_public_readback_preserves_optional_denial_and_multiple_app_infos():
+    class OptionalAndMultiple(PublicReadbackTransport):
+        def request(self, method, path, *, deadline):
+            if path.endswith("/build"):
+                raise Rejected(
+                    "private response", diagnostic_category="http", http_status=403
+                )
+            if path.endswith("/appStoreReviewDetail"):
+                raise Rejected(
+                    "private response", diagnostic_category="http", http_status=404
+                )
+            if path.endswith("/ageRatingDeclaration"):
+                return {"data": None}
+            return super().request(method, path, deadline=deadline)
+
+        def collection(self, path, **kwargs):
+            if path == "/v1/apps/private-app-id/appInfos":
+                return [
+                    {"id": "one", "attributes": {"state": "PUBLISHED"}},
+                    {"id": "two", "attributes": {"state": "PREPARE_FOR_SUBMISSION"}},
+                ]
+            if path in {
+                "/v1/appInfos/one/appInfoLocalizations",
+                "/v1/appInfos/two/appInfoLocalizations",
+            }:
+                return []
+            return super().collection(path, **kwargs)
+
+    result = public_version_readback(
+        GetOnlyClient(OptionalAndMultiple()), "com.arnab.drover", clock=lambda: 0
+    )
+    assert result["versions"][0]["build"] == {"status": "denied"}
+    assert result["versions"][0]["review"] == {"status": "not-exposed"}
+    assert [row["state"] for row in result["app_info"]["records"]] == [
+        "PUBLISHED",
+        "PREPARE_FOR_SUBMISSION",
+    ]
+
+
+def test_public_readback_rejects_malformed_optional_data_and_boolean_dimensions():
+    class MalformedBuild(PublicReadbackTransport):
+        def request(self, method, path, *, deadline):
+            if path.endswith("/build"):
+                return {"private": "unexpected wrapper"}
+            return super().request(method, path, deadline=deadline)
+
+    with pytest.raises(Rejected, match="build response is malformed"):
+        public_version_readback(
+            GetOnlyClient(MalformedBuild()), "com.arnab.drover", clock=lambda: 0
+        )
+
+    class BooleanDimension(PublicReadbackTransport):
+        def collection(self, path, **kwargs):
+            result = super().collection(path, **kwargs)
+            if path.endswith("/appScreenshots"):
+                result[0]["attributes"]["imageAsset"]["width"] = True
+            return result
+
+    with pytest.raises(Rejected, match="screenshot dimensions"):
+        public_version_readback(
+            GetOnlyClient(BooleanDimension()), "com.arnab.drover", clock=lambda: 0
         )
 
 

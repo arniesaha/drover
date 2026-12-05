@@ -284,12 +284,15 @@ PUBLIC_CAPABILITY_STATUSES = frozenset(
 )
 
 
-def public_text(value, *, limit=4096):
+def public_text(value, *, limit=4096, multiline=False, allow_blank=False):
     require(
         isinstance(value, str)
-        and value.strip()
+        and (allow_blank or value.strip())
         and len(value) <= limit
-        and not any(ord(character) < 32 for character in value)
+        and not any(
+            ord(character) < 32 and (not multiline or character not in "\n\r\t")
+            for character in value
+        )
     )
     return value
 
@@ -298,7 +301,7 @@ def allowlisted_public_readback(record: dict) -> dict:
     """Copy only public fields; reject accidental credentials or private fields."""
     require(
         isinstance(record, dict)
-        and set(record) == {"bundle_id", "versions", "app_info", "age_rating"}
+        and set(record) == {"bundle_id", "versions", "app_info"}
     )
     require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,190}", record["bundle_id"] or ""))
 
@@ -310,7 +313,6 @@ def allowlisted_public_readback(record: dict) -> dict:
         allowed = {
             "locale",
             "description",
-            "subtitle",
             "keywords",
             "marketing_url",
             "support_url",
@@ -326,7 +328,11 @@ def allowlisted_public_readback(record: dict) -> dict:
         result = {"locale": public_text(row["locale"], limit=191)}
         for field in allowed - {"locale", "screenshots"}:
             if field in row:
-                result[field] = public_text(row[field])
+                result[field] = public_text(
+                    row[field],
+                    multiline=field in {"description", "whats_new"},
+                    allow_blank=True,
+                )
         shots = row["screenshots"]
         require(isinstance(shots, dict) and set(shots) == {"status", "sets"})
         result["screenshots"] = {"status": status(shots["status"]), "sets": []}
@@ -350,8 +356,9 @@ def allowlisted_public_readback(record: dict) -> dict:
                     require(
                         isinstance(image, dict)
                         and set(image)
-                        == {"filename", "width", "height", "upload_state"}
+                        == {"filename_present", "width", "height", "upload_state"}
                     )
+                    require(isinstance(image["filename_present"], bool))
                     require(
                         all(
                             isinstance(image[key], int)
@@ -362,7 +369,7 @@ def allowlisted_public_readback(record: dict) -> dict:
                     )
                     images.append(
                         {
-                            "filename": public_text(image["filename"], limit=191),
+                            "filename_present": image["filename_present"],
                             "width": image["width"],
                             "height": image["height"],
                             "upload_state": public_text(
@@ -403,22 +410,45 @@ def allowlisted_public_readback(record: dict) -> dict:
                 set(review)
                 == {
                     "status",
-                    "notes",
-                    "contact_details_present",
-                    "demo_credentials_present",
+                    "notes_present",
+                    "notes_length",
+                    "notes_sha256",
+                    "contact_first_name_present",
+                    "contact_last_name_present",
+                    "contact_phone_present",
+                    "contact_email_present",
+                    "contact_details_complete",
+                    "demo_account_required",
+                    "demo_credentials_complete",
                 }
             )
-            require(review["notes"] is None or isinstance(review["notes"], str))
             require(
-                isinstance(review["contact_details_present"], bool)
-                and isinstance(review["demo_credentials_present"], bool)
+                isinstance(review["notes_present"], bool)
+                and isinstance(review["notes_length"], int)
+                and not isinstance(review["notes_length"], bool)
+                and review["notes_length"] >= 0
+                and (
+                    review["notes_sha256"] is None
+                    or re.fullmatch(r"[0-9a-f]{64}", review["notes_sha256"])
+                )
+                and all(
+                    isinstance(review[field], bool)
+                    for field in (
+                        "contact_first_name_present",
+                        "contact_last_name_present",
+                        "contact_phone_present",
+                        "contact_email_present",
+                        "contact_details_complete",
+                        "demo_credentials_complete",
+                    )
+                )
+                and (
+                    review["demo_account_required"] is None
+                    or isinstance(review["demo_account_required"], bool)
+                )
             )
             clean_review |= {
-                "notes": (
-                    None if review["notes"] is None else public_text(review["notes"])
-                ),
-                "contact_details_present": review["contact_details_present"],
-                "demo_credentials_present": review["demo_credentials_present"],
+                field: review[field] for field in review if field != "status"
             }
         else:
             require(set(review) == {"status"})
@@ -439,32 +469,49 @@ def allowlisted_public_readback(record: dict) -> dict:
     info = record["app_info"]
     require(
         isinstance(info, dict)
-        and set(info) == {"status", "localizations"}
-        and isinstance(info["localizations"], list)
+        and set(info) == {"status", "records"}
+        and isinstance(info["records"], list)
     )
-    info_localizations = []
-    for row in info["localizations"]:
-        allowed = {"locale", "name", "subtitle", "privacy_policy_url"}
-        require(isinstance(row, dict) and "locale" in row and set(row) <= allowed)
-        clean = {"locale": public_text(row["locale"], limit=191)}
-        for field in allowed - {"locale"}:
-            if field in row:
-                clean[field] = public_text(row[field])
-        info_localizations.append(clean)
-    age = record["age_rating"]
-    require(
-        isinstance(age, dict)
-        and set(age) == {"status", "present"}
-        and isinstance(age["present"], bool)
-    )
+    info_records = []
+    for info_record in info["records"]:
+        require(
+            isinstance(info_record, dict)
+            and {"localizations", "age_rating"}
+            <= set(info_record)
+            <= {"app_store_state", "state", "localizations", "age_rating"}
+        )
+        clean_record = {"localizations": []}
+        for field in ("app_store_state", "state"):
+            if field in info_record:
+                clean_record[field] = public_text(info_record[field], limit=191)
+        for row in info_record["localizations"]:
+            allowed = {"locale", "name", "subtitle", "privacy_policy_url"}
+            require(isinstance(row, dict) and "locale" in row and set(row) <= allowed)
+            clean = {"locale": public_text(row["locale"], limit=191)}
+            for field in allowed - {"locale"}:
+                if field in row:
+                    clean[field] = public_text(row[field])
+            clean_record["localizations"].append(clean)
+        age = info_record["age_rating"]
+        require(
+            isinstance(age, dict)
+            and set(age) == {"status", "present", "selections_inventoried"}
+            and isinstance(age["present"], bool)
+            and age["selections_inventoried"] is False
+        )
+        clean_record["age_rating"] = {
+            "status": status(age["status"]),
+            "present": age["present"],
+            "selections_inventoried": False,
+        }
+        info_records.append(clean_record)
     return {
         "bundle_id": record["bundle_id"],
         "versions": versions,
         "app_info": {
             "status": status(info["status"]),
-            "localizations": info_localizations,
+            "records": info_records,
         },
-        "age_rating": {"status": status(age["status"]), "present": age["present"]},
     }
 
 
