@@ -87,7 +87,7 @@ Executed on Studio (iPhone 18 Pro simulator, iOS 27.0):
   captured from the built native app, not the Rive authoring preview.
 
 Bulky local-only evidence is under
-`/Users/arnab/scratch/drover-native-hero-captures/` and is intentionally not
+`$HOME/scratch/drover-native-hero-captures/` and is intentionally not
 committed:
 
 | Artifact | SHA-256 |
