@@ -881,7 +881,9 @@ private struct HomeEmptyState: View {
             // the surrounding ScrollView still handles any further growth.
             return 110
         }
-        return min(260, max(116, availableContentHeight * 0.56))
+        // Preserve the responsive allocation rather than scaling beyond the
+        // layout frame: regular Home now gives the hero 15% more room.
+        return min(299, max(134, availableContentHeight * 0.644))
     }
 
     var body: some View {
