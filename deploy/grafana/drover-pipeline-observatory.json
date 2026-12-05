@@ -1,793 +1,804 @@
 {
-  "annotations": {
-    "list": []
-  },
-  "editable": true,
-  "fiscalYearStartMonth": 0,
-  "graphTooltip": 0,
-  "id": null,
-  "links": [],
-  "liveNow": false,
-  "panels": [
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "red",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 0.7
-              },
-              {
-                "color": "green",
-                "value": 0.9
-              }
-            ]
-          },
-          "unit": "percentunit"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 0,
-        "y": 0
-      },
-      "id": 1,
-      "options": {
-        "colorMode": "background",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto"
-      },
-      "targets": [
-        {
-          "expr": "drover_quality_score{category=\"overall\"}",
-          "refId": "A"
-        }
-      ],
-      "title": "Quality Score",
-      "type": "stat"
+    "title": "Drover Pipeline Observatory",
+    "uid": "drover-pipeline-observatory",
+    "schemaVersion": 39,
+    "version": 1,
+    "refresh": "30s",
+    "tags": [
+        "drover",
+        "operations",
+        "bounded-observability"
+    ],
+    "time": {
+        "from": "now-6h",
+        "to": "now"
     },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "mappings": [
+    "templating": {
+        "list": [
             {
-              "options": {
-                "0": {
-                  "text": "WARN"
-                },
-                "1": {
-                  "text": "OK"
+                "name": "datasource",
+                "label": "Datasource",
+                "type": "datasource",
+                "query": "prometheus",
+                "current": {
+                    "text": "Prometheus",
+                    "value": "prometheus"
                 }
-              },
-              "type": "value"
-            }
-          ],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "yellow",
-                "value": null
-              },
-              {
-                "color": "green",
-                "value": 1
-              }
-            ]
-          },
-          "unit": "none"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 6,
-        "y": 0
-      },
-      "id": 2,
-      "options": {
-        "colorMode": "background",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto"
-      },
-      "targets": [
-        {
-          "expr": "drover_quality_status{category=\"overall\",status=\"ok\"}",
-          "refId": "A"
-        }
-      ],
-      "title": "Overall Status",
-      "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "red",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 95
-              },
-              {
-                "color": "green",
-                "value": 100
-              }
-            ]
-          },
-          "unit": "percent"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 12,
-        "y": 0
-      },
-      "id": 3,
-      "options": {
-        "colorMode": "background",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto"
-      },
-      "targets": [
-        {
-          "expr": "drover_summary_coverage_percent",
-          "refId": "A"
-        }
-      ],
-      "title": "Summary Coverage",
-      "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "red",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 95
-              },
-              {
-                "color": "green",
-                "value": 100
-              }
-            ]
-          },
-          "unit": "percent"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 18,
-        "y": 0
-      },
-      "id": 4,
-      "options": {
-        "colorMode": "background",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto"
-      },
-      "targets": [
-        {
-          "expr": "drover_session_embedding_coverage_percent",
-          "refId": "A"
-        }
-      ],
-      "title": "Session Embeddings",
-      "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "unit": "percent"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 4
-      },
-      "id": 5,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "expr": "drover_span_embedding_coverage_percent",
-          "legendFormat": "span embeddings",
-          "refId": "A"
-        },
-        {
-          "expr": "drover_bundle_ready_percent",
-          "legendFormat": "bundle ready",
-          "refId": "B"
-        }
-      ],
-      "title": "Derived Context Coverage",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 4
-      },
-      "id": 6,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "expr": "drover_redis_job_stream_pending + drover_redis_job_stream_undelivered",
-          "legendFormat": "{{queue}} backlog",
-          "refId": "A"
-        },
-        {
-          "expr": "drover_redis_job_stream_dead",
-          "legendFormat": "{{queue}} dead",
-          "refId": "B"
-        }
-      ],
-      "title": "Redis Coordination Queues",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 12
-      },
-      "id": 7,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "expr": "drover_quality_score{category!=\"overall\"}",
-          "legendFormat": "{{category}}",
-          "refId": "A"
-        }
-      ],
-      "title": "Quality by Category",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "mappings": [
+            },
             {
-              "options": {
-                "0": {
-                  "text": "not ready"
+                "name": "job",
+                "label": "Drover scrape job",
+                "type": "query",
+                "datasource": {
+                    "type": "prometheus",
+                    "uid": "${datasource}"
                 },
-                "1": {
-                  "text": "ready"
+                "definition": "label_values(drover_quality_status, job)",
+                "query": {
+                    "query": "label_values(drover_quality_status, job)",
+                    "refId": "PrometheusVariableQueryEditor-VariableQuery"
+                },
+                "includeAll": true,
+                "allValue": ".*",
+                "current": {
+                    "text": "All",
+                    "value": [
+                        "$__all"
+                    ]
+                },
+                "refresh": 2
+            }
+        ]
+    },
+    "panels": [
+        {
+            "id": 1,
+            "type": "stat",
+            "title": "Scrape Target UP",
+            "description": "Scrape transport visibility only; not an overall product-health verdict.",
+            "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+            },
+            "gridPos": {
+                "h": 4,
+                "w": 4,
+                "x": 0,
+                "y": 0
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "noValue": "Unknown / no scrape",
+                    "mappings": [
+                        {
+                            "type": "value",
+                            "options": {
+                                "0": {
+                                    "text": "DOWN",
+                                    "color": "red"
+                                },
+                                "1": {
+                                    "text": "UP",
+                                    "color": "green"
+                                }
+                            }
+                        }
+                    ]
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "min(up{job=~\"$job\"})",
+                    "refId": "A"
                 }
-              },
-              "type": "value"
+            ]
+        },
+        {
+            "id": 2,
+            "type": "stat",
+            "title": "Telemetry Audit Cache",
+            "description": "Stale or failed cache means quality and coverage are Unknown, not zero or healthy.",
+            "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+            },
+            "gridPos": {
+                "h": 4,
+                "w": 4,
+                "x": 4,
+                "y": 0
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "noValue": "Unknown / no audit telemetry",
+                    "mappings": [
+                        {
+                            "type": "value",
+                            "options": {
+                                "0": {
+                                    "text": "clear",
+                                    "color": "green"
+                                },
+                                "1": {
+                                    "text": "attention",
+                                    "color": "orange"
+                                }
+                            }
+                        }
+                    ]
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "max(drover_metrics_audit_cache_stale{job=~\"$job\"})",
+                    "legendFormat": "cache stale",
+                    "refId": "A"
+                },
+                {
+                    "expr": "max(drover_metrics_audit_refresh_error{job=~\"$job\"})",
+                    "legendFormat": "refresh error",
+                    "refId": "B"
+                }
+            ]
+        },
+        {
+            "id": 3,
+            "type": "stat",
+            "title": "Last Successful Audit Age",
+            "description": "Zero timestamps are filtered, so a never-successful audit remains Unknown rather than epoch age.",
+            "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+            },
+            "gridPos": {
+                "h": 4,
+                "w": 4,
+                "x": 8,
+                "y": 0
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "noValue": "Unknown / not yet successful",
+                    "unit": "s"
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "time() - max(drover_metrics_audit_last_success_timestamp_seconds{job=~\"$job\"} > 0)",
+                    "refId": "A"
+                }
+            ]
+        },
+        {
+            "id": 4,
+            "type": "stat",
+            "title": "Overall Cached Quality",
+            "description": "0 means a cached verdict exists, not success; 1 explicitly means Unknown.",
+            "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+            },
+            "gridPos": {
+                "h": 4,
+                "w": 4,
+                "x": 12,
+                "y": 0
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "noValue": "Unknown / no quality telemetry",
+                    "mappings": [
+                        {
+                            "type": "value",
+                            "options": {
+                                "0": {
+                                    "text": "CACHED \u2014 inspect detail",
+                                    "color": "blue"
+                                },
+                                "1": {
+                                    "text": "UNKNOWN",
+                                    "color": "gray"
+                                }
+                            }
+                        }
+                    ]
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "max(drover_quality_status{category=\"overall\",status=\"unknown\",job=~\"$job\"})",
+                    "refId": "A"
+                }
+            ]
+        },
+        {
+            "id": 5,
+            "type": "stat",
+            "title": "Durable Delivery Pending",
+            "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+            },
+            "gridPos": {
+                "h": 4,
+                "w": 4,
+                "x": 16,
+                "y": 0
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "noValue": "Unknown / no delivery telemetry"
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "max(drover_work_item_delivery_pending{job=~\"$job\"})",
+                    "refId": "A"
+                }
+            ]
+        },
+        {
+            "id": 6,
+            "type": "stat",
+            "title": "Oldest Delivery Lag",
+            "description": "Zero means no pending delivery, not a latency percentile.",
+            "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+            },
+            "gridPos": {
+                "h": 4,
+                "w": 4,
+                "x": 20,
+                "y": 0
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "noValue": "Unknown / no delivery telemetry",
+                    "unit": "s"
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "max(drover_work_item_delivery_lag_seconds{job=~\"$job\"})",
+                    "refId": "A"
+                }
+            ]
+        },
+        {
+            "id": 7,
+            "type": "row",
+            "title": "Durable Delivery Recovery",
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 4
             }
-          ],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "red",
-                "value": null
-              },
-              {
-                "color": "green",
-                "value": 1
-              }
-            ]
-          },
-          "unit": "none"
         },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 6,
-        "x": 12,
-        "y": 12
-      },
-      "id": 8,
-      "options": {
-        "colorMode": "background",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "value_and_name"
-      },
-      "targets": [
         {
-          "expr": "drover_summarizer_backend_ready",
-          "legendFormat": "{{backend}}",
-          "refId": "A"
-        }
-      ],
-      "title": "Summarizer Backends",
-      "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 1
-              },
-              {
-                "color": "red",
-                "value": 10
-              }
+            "id": 8,
+            "type": "timeseries",
+            "title": "Delivery Backlog",
+            "description": "Dead-letter is retained backlog to review, not a new-failure rate.",
+            "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+            },
+            "gridPos": {
+                "h": 7,
+                "w": 12,
+                "x": 0,
+                "y": 5
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "noValue": "Unknown / no delivery telemetry",
+                    "unit": "short"
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "drover_work_item_delivery_pending{job=~\"$job\"}",
+                    "legendFormat": "pending",
+                    "refId": "A"
+                },
+                {
+                    "expr": "drover_work_item_delivery_dead_lettered{job=~\"$job\"}",
+                    "legendFormat": "dead-lettered (retained)",
+                    "refId": "B"
+                }
             ]
-          },
-          "unit": "short"
         },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 6,
-        "x": 18,
-        "y": 12
-      },
-      "id": 9,
-      "options": {
-        "colorMode": "background",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto"
-      },
-      "targets": [
         {
-          "expr": "drover_openclaw_unmatched_spans",
-          "refId": "A"
-        }
-      ],
-      "title": "Unmatched Spans",
-      "type": "stat"
-    },
-    {
-      "collapsed": false,
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 20
-      },
-      "id": 10,
-      "panels": [],
-      "title": "Continuity Health & Latency",
-      "type": "row"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "bars",
-            "stacking": {
-              "group": "A",
-              "mode": "normal"
+            "id": 9,
+            "type": "timeseries",
+            "title": "Delivery Recovery Rate",
+            "description": "Only real counters use rate(); a gap stays Unknown.",
+            "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+            },
+            "gridPos": {
+                "h": 7,
+                "w": 12,
+                "x": 12,
+                "y": 5
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "noValue": "Unknown / insufficient counter history",
+                    "unit": "ops"
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "sum(rate(drover_work_item_delivery_sent{job=~\"$job\"}[$__rate_interval]))",
+                    "legendFormat": "sent / sec",
+                    "refId": "A"
+                },
+                {
+                    "expr": "sum(rate(drover_work_item_delivery_failed{job=~\"$job\"}[$__rate_interval]))",
+                    "legendFormat": "failed attempts / sec",
+                    "refId": "B"
+                }
+            ]
+        },
+        {
+            "id": 10,
+            "type": "row",
+            "title": "Native Continuity",
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 12
             }
-          },
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 6,
-        "x": 0,
-        "y": 21
-      },
-      "id": 11,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "expr": "drover_continuity_pending_wakes{age_bucket=\"under_2m\"}",
-          "legendFormat": "< 2m",
-          "refId": "A"
         },
         {
-          "expr": "drover_continuity_pending_wakes{age_bucket=\"2m_to_10m\"}",
-          "legendFormat": "2m - 10m",
-          "refId": "B"
-        },
-        {
-          "expr": "drover_continuity_pending_wakes{age_bucket=\"over_10m\"}",
-          "legendFormat": "> 10m",
-          "refId": "C"
-        }
-      ],
-      "title": "Pending Wakes by Age",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "unit": "s"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 6,
-        "x": 6,
-        "y": 21
-      },
-      "id": 12,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "expr": "drover_continuity_latency_seconds{kind=\"wake_to_consume\"}",
-          "legendFormat": "wake -> consume ({{quantile}})",
-          "refId": "A"
-        },
-        {
-          "expr": "drover_continuity_latency_seconds{kind=\"consume_to_ack\"}",
-          "legendFormat": "consume -> ack ({{quantile}})",
-          "refId": "B"
-        }
-      ],
-      "title": "Wake-to-Consume & Consume-to-Ack Latency",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "blue",
-                "value": null
-              }
+            "id": 11,
+            "type": "timeseries",
+            "title": "Pending Wakes by Age",
+            "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+            },
+            "gridPos": {
+                "h": 7,
+                "w": 12,
+                "x": 0,
+                "y": 13
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "noValue": "Unknown / no continuity telemetry"
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "drover_continuity_pending_wakes{age_bucket=\"under_2m\",job=~\"$job\"}",
+                    "legendFormat": "under 2m",
+                    "refId": "A"
+                },
+                {
+                    "expr": "drover_continuity_pending_wakes{age_bucket=\"2m_to_10m\",job=~\"$job\"}",
+                    "legendFormat": "2m\u201310m",
+                    "refId": "B"
+                },
+                {
+                    "expr": "drover_continuity_pending_wakes{age_bucket=\"over_10m\",job=~\"$job\"}",
+                    "legendFormat": "over 10m",
+                    "refId": "C"
+                }
             ]
-          },
-          "unit": "short"
         },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 6,
-        "x": 12,
-        "y": 21
-      },
-      "id": 13,
-      "options": {
-        "colorMode": "background",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto"
-      },
-      "targets": [
         {
-          "expr": "drover_continuity_active_leases",
-          "legendFormat": "active leases",
-          "refId": "A"
-        }
-      ],
-      "title": "Active Owner Leases & Epochs",
-      "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 1
-              },
-              {
-                "color": "red",
-                "value": 2
-              }
+            "id": 12,
+            "type": "timeseries",
+            "title": "Continuity Backlog and Stuck Work",
+            "description": "Dead-lettered wakes are retained backlog, not a real-time error rate.",
+            "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+            },
+            "gridPos": {
+                "h": 7,
+                "w": 12,
+                "x": 12,
+                "y": 13
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "noValue": "Unknown / no continuity telemetry"
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "drover_continuity_stuck_wakes{job=~\"$job\"}",
+                    "legendFormat": "stuck wakes",
+                    "refId": "A"
+                },
+                {
+                    "expr": "drover_continuity_stuck_owner_turn{job=~\"$job\"}",
+                    "legendFormat": "stuck owner turns",
+                    "refId": "B"
+                },
+                {
+                    "expr": "drover_continuity_dead_letter{job=~\"$job\"}",
+                    "legendFormat": "dead-lettered (retained)",
+                    "refId": "C"
+                }
             ]
-          },
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 6,
-        "x": 18,
-        "y": 21
-      },
-      "id": 14,
-      "options": {
-        "colorMode": "background",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto"
-      },
-      "targets": [
-        {
-          "expr": "drover_continuity_stuck_wakes",
-          "legendFormat": "stuck wakes",
-          "refId": "A"
         },
         {
-          "expr": "drover_continuity_dead_letter",
-          "legendFormat": "dead letters",
-          "refId": "B"
+            "id": 13,
+            "type": "row",
+            "title": "Derived-Memory Ledger",
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 20
+            }
+        },
+        {
+            "id": 14,
+            "type": "timeseries",
+            "title": "Memory Jobs by Kind and Status",
+            "description": "Live ledger work only; Redis metrics are absent from the live producer snapshot.",
+            "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+            },
+            "gridPos": {
+                "h": 7,
+                "w": 8,
+                "x": 0,
+                "y": 21
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "noValue": "Unknown / no ledger telemetry"
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "drover_memory_jobs{status=~\"pending|retry_wait|running\",job=~\"$job\"}",
+                    "legendFormat": "{{kind}} {{status}}",
+                    "refId": "A"
+                }
+            ]
+        },
+        {
+            "id": 15,
+            "type": "timeseries",
+            "title": "Oldest Memory Work and Lease",
+            "description": "Current gauges, not latency measurements.",
+            "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+            },
+            "gridPos": {
+                "h": 7,
+                "w": 8,
+                "x": 8,
+                "y": 21
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "noValue": "Unknown / no ledger telemetry",
+                    "unit": "s"
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "drover_memory_job_oldest_pending_seconds{job=~\"$job\"}",
+                    "legendFormat": "pending {{kind}}",
+                    "refId": "A"
+                },
+                {
+                    "expr": "drover_memory_job_oldest_lease_seconds{job=~\"$job\"}",
+                    "legendFormat": "lease {{kind}}",
+                    "refId": "B"
+                }
+            ]
+        },
+        {
+            "id": 16,
+            "type": "timeseries",
+            "title": "Memory Retained Exceptions",
+            "description": "Dead-letter and quarantine entries are retained history, not an assertion of new failures.",
+            "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+            },
+            "gridPos": {
+                "h": 7,
+                "w": 8,
+                "x": 16,
+                "y": 21
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "noValue": "Unknown / no ledger telemetry"
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "drover_memory_jobs{status=~\"dead_lettered|quarantined\",job=~\"$job\"}",
+                    "legendFormat": "{{kind}} {{status}} (retained)",
+                    "refId": "A"
+                }
+            ]
+        },
+        {
+            "id": 17,
+            "type": "row",
+            "title": "Harness Delivery and Compatibility",
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 28
+            }
+        },
+        {
+            "id": 18,
+            "type": "timeseries",
+            "title": "Harness Event Delivery Counters",
+            "description": "Only live counter metrics use rate().",
+            "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+            },
+            "gridPos": {
+                "h": 7,
+                "w": 12,
+                "x": 0,
+                "y": 29
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "noValue": "Unknown / insufficient counter history",
+                    "unit": "ops"
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "sum(rate(drover_harness_dropped_events_total{job=~\"$job\"}[$__rate_interval]))",
+                    "legendFormat": "dropped / sec",
+                    "refId": "A"
+                },
+                {
+                    "expr": "sum(rate(drover_harness_undelivered_events_total{job=~\"$job\"}[$__rate_interval]))",
+                    "legendFormat": "undelivered / sec",
+                    "refId": "B"
+                },
+                {
+                    "expr": "sum(rate(drover_harness_orphaned_events_total{job=~\"$job\"}[$__rate_interval]))",
+                    "legendFormat": "orphaned / sec",
+                    "refId": "C"
+                }
+            ]
+        },
+        {
+            "id": 19,
+            "type": "timeseries",
+            "title": "Legacy Sequence Context",
+            "description": "Mixed/unsequenced historical records are contextual migration warnings, not runtime failure.",
+            "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+            },
+            "gridPos": {
+                "h": 7,
+                "w": 12,
+                "x": 12,
+                "y": 29
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "noValue": "Unknown / no compatibility telemetry"
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "drover_harness_legacy_unsequenced_events{job=~\"$job\"}",
+                    "legendFormat": "legacy unsequenced events",
+                    "refId": "A"
+                },
+                {
+                    "expr": "drover_harness_mixed_sequence_sessions{job=~\"$job\"}",
+                    "legendFormat": "mixed-sequence sessions",
+                    "refId": "B"
+                }
+            ]
+        },
+        {
+            "id": 20,
+            "type": "row",
+            "title": "Cached Audit Coverage (fresh cache only)",
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 36
+            }
+        },
+        {
+            "id": 21,
+            "type": "timeseries",
+            "title": "Coverage",
+            "description": "Hidden when audit cache is stale: placeholder zeroes must not read as zero-percent coverage.",
+            "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+            },
+            "gridPos": {
+                "h": 7,
+                "w": 12,
+                "x": 0,
+                "y": 37
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "noValue": "Unknown \u2014 audit cache stale or absent",
+                    "unit": "percent"
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "drover_summary_coverage_percent{job=~\"$job\"} unless on(job, instance) (drover_metrics_audit_cache_stale{job=~\"$job\"} == 1)",
+                    "legendFormat": "summary coverage",
+                    "refId": "A"
+                },
+                {
+                    "expr": "drover_session_embedding_coverage_percent{job=~\"$job\"} unless on(job, instance) (drover_metrics_audit_cache_stale{job=~\"$job\"} == 1)",
+                    "legendFormat": "session embeddings",
+                    "refId": "B"
+                },
+                {
+                    "expr": "drover_span_embedding_coverage_percent{job=~\"$job\"} unless on(job, instance) (drover_metrics_audit_cache_stale{job=~\"$job\"} == 1)",
+                    "legendFormat": "span embeddings",
+                    "refId": "C"
+                },
+                {
+                    "expr": "drover_bundle_ready_percent{job=~\"$job\"} unless on(job, instance) (drover_metrics_audit_cache_stale{job=~\"$job\"} == 1)",
+                    "legendFormat": "bundle ready",
+                    "refId": "D"
+                }
+            ]
+        },
+        {
+            "id": 22,
+            "type": "timeseries",
+            "title": "Quality Categories",
+            "description": "Cached category scores are also suppressed while stale.",
+            "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+            },
+            "gridPos": {
+                "h": 7,
+                "w": 12,
+                "x": 12,
+                "y": 37
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "noValue": "Unknown \u2014 audit cache stale or absent",
+                    "unit": "percentunit"
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "drover_quality_score{category!=\"overall\",job=~\"$job\"} unless on(job, instance) (drover_metrics_audit_cache_stale{job=~\"$job\"} == 1)",
+                    "legendFormat": "{{category}}",
+                    "refId": "A"
+                }
+            ]
+        },
+        {
+            "id": 23,
+            "type": "row",
+            "title": "Bounded Analytics and Advisory Work",
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 44
+            }
+        },
+        {
+            "id": 24,
+            "type": "timeseries",
+            "title": "Analytics Activity",
+            "description": "Current bounded work; optional enrichment backend readiness is not a Drover-health dependency.",
+            "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+            },
+            "gridPos": {
+                "h": 7,
+                "w": 12,
+                "x": 0,
+                "y": 45
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "noValue": "Unknown / no analytics telemetry"
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "drover_analytics_foreground_requests{job=~\"$job\"}",
+                    "legendFormat": "foreground requests",
+                    "refId": "A"
+                },
+                {
+                    "expr": "drover_analytics_maintenance_active{job=~\"$job\"}",
+                    "legendFormat": "maintenance active",
+                    "refId": "B"
+                }
+            ]
+        },
+        {
+            "id": 25,
+            "type": "timeseries",
+            "title": "Advisory and Usage-Rollup Duration",
+            "description": "Actual bounded advisory-window and rollup timings; no HTTP latency or CPU metric is inferred.",
+            "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+            },
+            "gridPos": {
+                "h": 7,
+                "w": 12,
+                "x": 12,
+                "y": 45
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "noValue": "Unknown / no advisory telemetry",
+                    "unit": "s"
+                },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "expr": "drover_advisory_plane_window_seconds{job=~\"$job\"}",
+                    "legendFormat": "last advisory window",
+                    "refId": "A"
+                },
+                {
+                    "expr": "drover_advisory_plane_window_max_seconds{job=~\"$job\"}",
+                    "legendFormat": "max advisory window",
+                    "refId": "B"
+                },
+                {
+                    "expr": "drover_usage_rollup_last_pass_seconds{job=~\"$job\"}",
+                    "legendFormat": "last usage rollup",
+                    "refId": "C"
+                }
+            ]
         }
-      ],
-      "title": "Attributed Continuity Alerts",
-      "type": "stat"
-    }
-  ],
-  "refresh": "30s",
-  "schemaVersion": 39,
-  "tags": [
-    "drover",
-    "pipeline",
-    "observability"
-  ],
-  "templating": {
-    "list": []
-  },
-  "time": {
-    "from": "now-6h",
-    "to": "now"
-  },
-  "timezone": "browser",
-  "title": "Drover Pipeline Observatory",
-  "uid": "drover-pipeline-observatory",
-  "version": 1,
-  "weekStart": ""
+    ]
 }
