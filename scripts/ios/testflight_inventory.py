@@ -23,8 +23,8 @@ from testflight_api import (
     Rejected,
     candidate_build_availability,
     inventory,
-    public_version_readback,
     prerelease_access_probe,
+    public_version_readback,
 )
 
 DIAGNOSTIC_STAGES = frozenset(
