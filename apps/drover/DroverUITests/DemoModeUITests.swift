@@ -32,6 +32,23 @@ final class DemoModeUITests: XCTestCase {
     }
 
     @MainActor
+    private func tapDemoTab(_ label: String, in app: XCUIApplication) {
+        guard UIDevice.current.userInterfaceIdiom == .pad else {
+            app.tabBars.buttons[label].tap()
+            return
+        }
+
+        let floatingTab = app.buttons.matching(
+            NSPredicate(format: "label == %@", label)
+        ).firstMatch
+        guard floatingTab.waitForExistence(timeout: 5) else {
+            XCTFail("Expected \(label) floating tab on iPad")
+            return
+        }
+        floatingTab.tap()
+    }
+
+    @MainActor
     private func captureScreenshot(named name: String, in app: XCUIApplication) {
         let screenshot = app.screenshot()
         let attachment = XCTAttachment(screenshot: screenshot)
@@ -150,7 +167,7 @@ final class DemoModeUITests: XCTestCase {
         // Back to Inbox, then return to Home for the remaining demo tour.
         app.navigationBars.firstMatch.buttons.firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Inbox"].waitForExistence(timeout: 5))
-        app.tabBars.buttons["Home"].tap()
+        tapDemoTab("Home", in: app)
         XCTAssertTrue(demoLabel.waitForExistence(timeout: 5))
 
         // 5. Open Diff & Artifacts Session
@@ -164,18 +181,18 @@ final class DemoModeUITests: XCTestCase {
         }
 
         // 6. View Analytics
-        app.tabBars.buttons["Analytics"].tap()
+        tapDemoTab("Analytics", in: app)
 
         let analyticsFilters = app.descendants(matching: .any)["analytics-filters"]
         XCTAssertTrue(analyticsFilters.waitForExistence(timeout: 5))
         captureScreenshot(named: "07_Analytics_Overview", in: app)
 
         // Back to fleet
-        app.tabBars.buttons["Home"].tap()
+        tapDemoTab("Home", in: app)
         XCTAssertTrue(demoLabel.waitForExistence(timeout: 5))
 
         // 7. Settings & Exit Demo
-        app.tabBars.buttons["Settings"].tap()
+        tapDemoTab("Settings", in: app)
 
         let settingsDemoBadge = app.descendants(matching: .any)["settings-demo-badge"]
         XCTAssertTrue(settingsDemoBadge.waitForExistence(timeout: 5))
