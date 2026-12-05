@@ -664,7 +664,18 @@ final class ObservabilityFixtureUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["insights-filters"].waitForExistence(timeout: 5))
         screenshot("nav-inbox-insights", app)
 
-        segments.buttons["History"].tap()
+        // Selecting Insights replaces this segmented control's accessibility
+        // subtree on iOS 18. Re-resolve History rather than driving the
+        // control cached before that replacement, then confirm the selected
+        // state before observing the view it owns.
+        let historySegment = app.segmentedControls["inbox-segments"].buttons["History"]
+        XCTAssertTrue(historySegment.waitForExistence(timeout: 5))
+        historySegment.tap()
+        let historySelected = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isSelected == true"),
+            object: app.segmentedControls["inbox-segments"].buttons["History"]
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [historySelected], timeout: 5), .completed)
         XCTAssertTrue(app.descendants(matching: .any)["history-list"].waitForExistence(timeout: 5))
         screenshot("nav-inbox-history", app)
     }
