@@ -22,6 +22,7 @@ APPLE_ERROR_CODE_REASONS = {
     "FORBIDDEN.REQUIRED_AGREEMENTS": "agreement-required",
 }
 PROCESSING_STATES = frozenset({"PROCESSING", "FAILED", "INVALID", "VALID"})
+BUILD_UPLOAD_STATES = frozenset({"AWAITING_UPLOAD", "PROCESSING", "FAILED", "COMPLETE"})
 INTERNAL_BETA_STATES = frozenset(
     {
         "PROCESSING",
@@ -275,6 +276,7 @@ def inventory(
     max_pages=2,
     max_versions=20,
     max_builds_per_version=50,
+    max_build_uploads=50,
     max_internal_groups=50,
     clock=time.monotonic,
 ):
@@ -295,6 +297,7 @@ def inventory(
                 max_pages,
                 max_versions,
                 max_builds_per_version,
+                max_build_uploads,
                 max_internal_groups,
             )
         )
@@ -366,6 +369,50 @@ def inventory(
                 }
             )
 
+    uploads_data = collect(
+        "build-uploads",
+        f"/v1/apps/{app_id}/buildUploads",
+        {
+            "fields[buildUploads]": (
+                "cfBundleShortVersionString,cfBundleVersion,platform,state"
+            )
+        },
+    )
+    if len(uploads_data) > max_build_uploads:
+        raise Rejected("ASC inventory exceeds build upload limit")
+    build_uploads = []
+    for upload_data in uploads_data:
+        if not isinstance(upload_data, dict) or not isinstance(
+            upload_data.get("attributes"), dict
+        ):
+            raise Rejected("ASC inventory build upload metadata is incomplete")
+        attributes = upload_data["attributes"]
+        upload_state = attributes.get("state")
+        if (
+            not isinstance(upload_state, dict)
+            or set(upload_state) - {"state", "errors", "infos", "warnings"}
+            or any(
+                field in upload_state and not isinstance(upload_state[field], list)
+                for field in ("errors", "infos", "warnings")
+            )
+            or upload_state.get("state") not in BUILD_UPLOAD_STATES
+        ):
+            raise Rejected("ASC inventory build upload state is incomplete")
+        build_uploads.append(
+            {
+                "version": _inventory_text(
+                    attributes.get("cfBundleShortVersionString"), "build upload version"
+                ),
+                "build": _inventory_text(
+                    attributes.get("cfBundleVersion"), "build upload build"
+                ),
+                "platform": _inventory_text(
+                    attributes.get("platform"), "build upload platform"
+                ),
+                "state": upload_state["state"],
+            }
+        )
+
     groups_data = collect(
         "internal-groups",
         "/v1/betaGroups",
@@ -394,6 +441,15 @@ def inventory(
             for version in sorted({row["version"] for row in versions})
         ],
         "builds": sorted(builds, key=lambda row: (row["version"], row["build"])),
+        "build_uploads": sorted(
+            build_uploads,
+            key=lambda row: (
+                row["version"],
+                row["build"],
+                row["platform"],
+                row["state"],
+            ),
+        ),
         "internal_groups": sorted(groups, key=lambda row: row["name"]),
     }
 

@@ -245,8 +245,10 @@ final class AccessibilityJourneyUITests: XCTestCase {
         if jump.exists { jump.tap() }
         // Frame predicates do not reliably refresh a previously-resolved
         // XCUIElement while SwiftUI is settling a large transcript. Re-query
-        // both semantic controls on every predicate evaluation, preserving
-        // the same geometric assertion and five-second budget.
+        // both semantic controls on every predicate evaluation. XCTest polls
+        // remote accessibility snapshots at roughly one-second intervals;
+        // leave one final interval after the five-second settling budget so a
+        // valid final snapshot cannot lose a race to the waiter's deadline.
         let cleared = XCTNSPredicateExpectation(
             predicate: NSPredicate { _, _ in
                 let currentInline = app.buttons["artifact-pane-toggle"]
@@ -254,7 +256,7 @@ final class AccessibilityJourneyUITests: XCTestCase {
                 return currentInline.exists && currentChip.exists
                     && currentInline.frame.maxY <= currentChip.frame.minY
             }, object: app)
-        let clearanceResult = XCTWaiter.wait(for: [cleared], timeout: timeout)
+        let clearanceResult = XCTWaiter.wait(for: [cleared], timeout: timeout + 1)
         let settledInline = app.buttons["artifact-pane-toggle"]
         let settledChip = app.buttons["chat-floating-artifacts"]
         XCTAssertEqual(
