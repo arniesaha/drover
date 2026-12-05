@@ -160,21 +160,20 @@ curl -fsS \
 
 ### 3. Start A Local Harness Host
 
+Before starting the daemon, enroll its exact host ID through the already-running
+hub. Use the supported join installer to redeem the short-lived code and write
+the daemon-only credential file; it never replaces `~/.drover/api_token`, which
+is the hub's operator credential.
+
 ```bash
-uv run drover-harnessd \
-  --host-id local \
-  --display-name "Local Mac" \
-  --kind macos \
-  --listen 127.0.0.1:7081 \
-  --local-url http://127.0.0.1:7081 \
-  --central-url http://127.0.0.1:7080
+HOST_JOIN_URL="$(uv run drover-server pair-host --name local --join-url)"
+curl -fsSL https://raw.githubusercontent.com/arniesaha/drover/main/install.sh \
+  | bash -s -- --join "$HOST_JOIN_URL"
 ```
 
-`drover-harnessd` owns the local agent processes and terminal sessions. The
-central server owns the fleet API and proxies app requests to the daemon.
-This direct example is for an unbound/legacy local host. A host with a bound
-per-host credential must add `--relay`; the hub reaches bound hosts only over
-their authenticated outbound relay.
+That installed `drover-harnessd` is bound to `local` and uses `--relay`; the
+hub reaches it only over its authenticated outbound relay. `harnessd.env` stays
+private and is loaded only by the daemon service.
 
 ### Folder-picker roots
 

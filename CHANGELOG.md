@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.59] - 2026-12-05
+
+### Fixed
+- First-computer installation now enrolls the colocated harness with its own
+  bound host credential and authenticated relay service environment, preserving
+  the hub operator credential. Installer reruns retain that bound unit.
+
 ## [0.6.58] - 2026-12-02
 
 ### Added

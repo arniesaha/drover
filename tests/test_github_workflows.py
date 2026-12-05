@@ -741,6 +741,8 @@ def test_clean_install_uses_configured_address_and_keeps_pairing_private() -> No
     assert 'kill "$SERVER_PID"' in steps
     assert "/auth/pair" in steps
     assert "/harness/hosts" in steps
+    assert "pair-host --name release-local --join-url" in steps
+    assert '"connection_kind":"relay"' in steps
     assert "pkill -f 'drover-server run'" not in steps
     assert "set -x" not in steps
     assert 'echo "$PAIR_OUTPUT"' not in steps
@@ -768,10 +770,12 @@ def test_clean_install_suppresses_every_network_failure_diagnostic() -> None:
         if step.get("name") == "The installed server accepts a paired device"
     )
 
-    assert smoke.count("curl -fsS") == 4
+    assert smoke.count("curl -fsS") == 6
     assert smoke.count('2> "$RUNNER_TEMP/drover-health.log"') == 2
     assert smoke.count('2> "$RUNNER_TEMP/drover-pair-redemption.log"') == 1
     assert smoke.count('2> "$RUNNER_TEMP/drover-hosts.log"') == 1
+    assert smoke.count('2> "$RUNNER_TEMP/drover-host-pair.log"') == 1
+    assert smoke.count('2> "$RUNNER_TEMP/drover-host-registration.log"') == 1
 
 
 def test_ci_runs_the_shell_tests() -> None:
