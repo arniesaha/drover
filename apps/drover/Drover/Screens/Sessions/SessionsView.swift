@@ -37,6 +37,7 @@ struct SessionsView: View {
     private let defaults: UserDefaults
     private let onOpenInbox: () -> Void
     private let showsNewSessionAction: Bool
+    private let isHomeSelected: Bool
     @Binding private var notificationRoute: HomeNotificationRoute?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(AppearanceStore.self) private var appearance
@@ -65,7 +66,8 @@ struct SessionsView: View {
         cockpitStore: CockpitStore? = nil,
         onOpenInbox: @escaping () -> Void = {},
         notificationRoute: Binding<HomeNotificationRoute?> = .constant(nil),
-        showsNewSessionAction: Bool = true
+        showsNewSessionAction: Bool = true,
+        isHomeSelected: Bool = true
     ) {
         self.client = client
         self.isDemoMode = isDemoMode
@@ -77,6 +79,7 @@ struct SessionsView: View {
         self.defaults = defaults
         self.onOpenInbox = onOpenInbox
         self.showsNewSessionAction = showsNewSessionAction
+        self.isHomeSelected = isHomeSelected
         _notificationRoute = notificationRoute
         _filterState = State(initialValue: FleetFilterState.load(from: defaults))
         _store = State(initialValue: sessionStore ?? SessionStore(client: client))
@@ -191,7 +194,8 @@ struct SessionsView: View {
                                 availableContentHeight: max(
                                     0,
                                     contentRegion.size.height - DroverRootPageLayout.dockClearance
-                                )
+                                ),
+                                isHomeSelected: isHomeSelected
                             )
                         case .running:
                             Text("Running now")
@@ -867,6 +871,7 @@ struct SessionsView: View {
 
 private struct HomeEmptyState: View {
     let availableContentHeight: CGFloat
+    let isHomeSelected: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var artworkMaximumHeight: CGFloat {
@@ -876,12 +881,17 @@ private struct HomeEmptyState: View {
             // the surrounding ScrollView still handles any further growth.
             return 110
         }
-        return min(260, max(116, availableContentHeight * 0.56))
+        // Preserve the responsive allocation rather than scaling beyond the
+        // layout frame: regular Home now gives the hero 15% more room.
+        return min(299, max(134, availableContentHeight * 0.644))
     }
 
     var body: some View {
         VStack(spacing: DroverSpace.x3) {
-            IdleBannerArtwork(maximumHeight: artworkMaximumHeight)
+            IdleBannerArtwork(
+                maximumHeight: artworkMaximumHeight,
+                isHomeSelected: isHomeSelected
+            )
 
             Text("Nothing running.")
                 .droverText(.subtitle)
@@ -900,80 +910,173 @@ private struct HomeEmptyState: View {
     }
 }
 
-/// Keep the original illustration stationary while its painted terminals glow.
-/// Reduce Motion, offscreen and background states render the exact static asset.
+/// Keep the original illustration stationary while small source-aligned raster
+/// layers reproduce the approved terminal stream and localized wink. Reduce
+/// Motion, offscreen, inactive, and non-Home states render the exact static asset.
 private struct IdleBannerArtwork: View {
     let maximumHeight: CGFloat
+    let isHomeSelected: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var isVisible = false
+    @State private var frozenPhase: TimeInterval = 0
+    @State private var playbackStarted: Date?
 
     private var motionEnabled: Bool {
-        isVisible && scenePhase == .active && !reduceMotion
+        isHomeSelected && isVisible && scenePhase == .active && !reduceMotion
     }
 
     var body: some View {
-        Image("DroverHero")
-            .resizable()
-            .aspectRatio(contentMode: .fit)
-            .overlay {
-                if motionEnabled {
-                    TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { context in
-                        let time = context.date.timeIntervalSinceReferenceDate
-                        IdleTerminalLight(time: time)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
+        ZStack {
+            Image("DroverHero")
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                // Preserve one stable inspection handle for UI tests without
+                // exposing this decorative image to VoiceOver.
+                .accessibilityIdentifier("home-empty-state-artwork")
+                .accessibilityHidden(true)
+
+            // This is deliberately a compact raster-layer compositor, not a
+            // video or a Rive export. Every patch is source-aligned to the
+            // canonical illustration, which remains untouched beneath it.
+            // When motion is disabled, no patch is drawn at all.
+            if motionEnabled {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+                    NativeHeroAnimatedLayers(phase: playbackPhase(at: context.date))
                 }
             }
-            .frame(maxWidth: 300, maxHeight: maximumHeight)
-            .accessibilityLabel("Drover dog artwork")
-            .accessibilityIdentifier("home-empty-state-artwork")
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .frame(maxWidth: 300, maxHeight: maximumHeight)
+        .allowsHitTesting(false)
+        .onAppear {
+            isVisible = true
+            updatePlayback(motionEnabled)
+        }
         .onScrollVisibilityChange(threshold: 0.01) { isVisible = $0 }
-        .onDisappear { isVisible = false }
+        .onChange(of: motionEnabled) { _, enabled in
+            updatePlayback(enabled)
+        }
+        .onDisappear {
+            updatePlayback(false)
+            isVisible = false
+        }
+    }
+
+    private func updatePlayback(_ enabled: Bool, at date: Date = .now) {
+        if enabled {
+            guard playbackStarted == nil else { return }
+            playbackStarted = date
+        } else if let started = playbackStarted {
+            frozenPhase = (frozenPhase + date.timeIntervalSince(started))
+                .truncatingRemainder(dividingBy: NativeHeroTimeline.loopDuration)
+            playbackStarted = nil
+        }
+    }
+
+    private func playbackPhase(at date: Date) -> TimeInterval {
+        guard let started = playbackStarted else { return frozenPhase }
+        return (frozenPhase + date.timeIntervalSince(started))
+            .truncatingRemainder(dividingBy: NativeHeroTimeline.loopDuration)
     }
 }
 
-/// Light belongs to the three painted terminal screens, not the whole image.
-/// Normalized asset coordinates preserve the original dog and landscape exactly.
-private struct IdleTerminalLight: View {
-    let time: TimeInterval
+/// Six source-pixel reveal steps per CRT and an opaque near-eye pose swap.
+/// All coordinates are canonical 1254 px artwork coordinates from approved V5.
+private struct NativeHeroAnimatedLayers: View {
+    let phase: TimeInterval
 
     var body: some View {
-        Canvas { context, size in
-            let screens: [[CGPoint]] = [
-                [.init(x: 0.538, y: 0.668), .init(x: 0.630, y: 0.658),
-                 .init(x: 0.634, y: 0.721), .init(x: 0.538, y: 0.735)],
-                [.init(x: 0.574, y: 0.794), .init(x: 0.668, y: 0.780),
-                 .init(x: 0.672, y: 0.852), .init(x: 0.577, y: 0.868)],
-                [.init(x: 0.763, y: 0.707), .init(x: 0.856, y: 0.698),
-                 .init(x: 0.859, y: 0.775), .init(x: 0.763, y: 0.789)]
-            ]
-            for (index, corners) in screens.enumerated() {
-                let phase = time / 3.2 + Double(index) / 3
-                let pulse = (1 - cos(phase * 2 * .pi)) / 2
-                let points = corners.map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
-                let screen = Path { path in
-                    path.move(to: points[0])
-                    for point in points.dropFirst() { path.addLine(to: point) }
-                    path.closeSubpath()
+        GeometryReader { geometry in
+            let side = min(geometry.size.width, geometry.size.height)
+            let frame = NativeHeroTimeline.frame(for: phase)
+            ZStack {
+                NativeHeroPatch(asset: "NativeHeroStreamRearEmpty", size: .init(width: 105, height: 77), center: .init(x: 736.5, y: 875.5))
+                NativeHeroPatch(asset: NativeHeroTimeline.asset(screen: .rear, stage: NativeHeroTimeline.stage(for: frame, screen: .rear)), size: .init(width: 105, height: 77), center: .init(x: 736.5, y: 875.5))
+                NativeHeroPatch(asset: "NativeHeroStreamFrontEmpty", size: .init(width: 128, height: 90), center: .init(x: 788, y: 1026))
+                NativeHeroPatch(asset: NativeHeroTimeline.asset(screen: .front, stage: NativeHeroTimeline.stage(for: frame, screen: .front)), size: .init(width: 128, height: 90), center: .init(x: 788, y: 1026))
+                NativeHeroPatch(asset: "NativeHeroStreamRightEmpty", size: .init(width: 112, height: 92), center: .init(x: 1021, y: 931))
+                NativeHeroPatch(asset: NativeHeroTimeline.asset(screen: .right, stage: NativeHeroTimeline.stage(for: frame, screen: .right)), size: .init(width: 112, height: 92), center: .init(x: 1021, y: 931))
+
+                switch NativeHeroTimeline.wink(for: frame) {
+                case .half:
+                    NativeHeroPatch(asset: "NativeHeroWinkHalf", size: .init(width: 70, height: 55), center: .init(x: 410, y: 227.5))
+                case .closed:
+                    NativeHeroPatch(asset: "NativeHeroWinkClosed", size: .init(width: 70, height: 55), center: .init(x: 410, y: 227.5))
+                case .open:
+                    EmptyView()
                 }
-                var light = context
-                light.clip(to: screen)
-                light.blendMode = .screen
-                light.fill(screen, with: .color(.cyan.opacity(0.10 + 0.25 * pulse)))
-                // A soft, downward phosphor sweep makes motion perceptible at
-                // phone size without moving the artwork or flashing the screen.
-                let bounds = screen.boundingRect
-                let progress = phase - floor(phase)
-                let beam = CGRect(x: bounds.minX, y: bounds.minY + progress * bounds.height,
-                                  width: bounds.width, height: size.height * 0.012)
-                light.fill(Path(beam), with: .linearGradient(
-                    Gradient(colors: [.clear, .mint.opacity(0.60), .clear]),
-                    startPoint: CGPoint(x: beam.midX, y: beam.minY),
-                    endPoint: CGPoint(x: beam.midX, y: beam.maxY)
-                ))
             }
+            .frame(width: side, height: side)
+            .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct NativeHeroPatch: View {
+    let asset: String?
+    let size: CGSize
+    let center: CGPoint
+
+    var body: some View {
+        if let asset {
+            GeometryReader { geometry in
+                let side = min(geometry.size.width, geometry.size.height)
+                Image(asset)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(
+                        width: size.width / NativeHeroTimeline.canvasSide * side,
+                        height: size.height / NativeHeroTimeline.canvasSide * side
+                    )
+                    .position(
+                        x: center.x / NativeHeroTimeline.canvasSide * side,
+                        y: center.y / NativeHeroTimeline.canvasSide * side
+                    )
+            }
+        }
+    }
+}
+
+private enum NativeHeroTimeline {
+    static let canvasSide = 1254.0
+    static let loopDuration = 6.0
+
+    enum Screen: String { case rear, front, right }
+    enum Wink { case open, half, closed }
+
+    static func frame(for phase: TimeInterval) -> Int {
+        min(359, max(0, Int((phase * 60).rounded(.down))))
+    }
+
+    static func stage(for frame: Int, screen: Screen) -> Int {
+        let timing: (start: Int, clear: Int, restart: Int) = switch screen {
+        case .rear: (16, 180, 196)
+        case .front: (28, 188, 208)
+        case .right: (40, 196, 220)
+        }
+        if frame < timing.start || (frame >= timing.clear && frame < timing.restart) { return 0 }
+        let streamStart = frame < timing.clear ? timing.start : timing.restart
+        return min(6, (frame - streamStart) / 10 + 1)
+    }
+
+    static func asset(screen: Screen, stage: Int) -> String? {
+        guard stage > 0 else { return nil }
+        let name = switch screen {
+        case .rear: "Rear"
+        case .front: "Front"
+        case .right: "Right"
+        }
+        return "NativeHeroStream\(name)S\(stage)"
+    }
+
+    static func wink(for frame: Int) -> Wink {
+        switch frame {
+        case 97...99, 111...113, 247...249, 261...263: .half
+        case 100...110, 250...260: .closed
+        default: .open
         }
     }
 }

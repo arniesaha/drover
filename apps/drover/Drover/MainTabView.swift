@@ -103,7 +103,8 @@ struct MainTabView: View {
                     notificationRoute: $homeNotificationRoute,
                     // Home owns the same action inside its navigation stack,
                     // so it naturally leaves with a pushed session detail.
-                    showsNewSessionAction: true
+                    showsNewSessionAction: true,
+                    isHomeSelected: selectedTab == .home
                 )
             }
             .tabItem { tabLabel(for: .home) }

@@ -669,7 +669,10 @@ final class AccessibilityJourneyUITests: XCTestCase {
         app.launch()
         let artwork = app.images["home-empty-state-artwork"]
         XCTAssertTrue(artwork.waitForExistence(timeout: timeout))
-        XCTAssertEqual(artwork.label, "Drover dog artwork")
+        XCTAssertFalse(
+            artwork.isHittable,
+            "The empty-state hero is decorative and must not be an accessibility control."
+        )
         let before = XCTAttachment(screenshot: app.screenshot())
         before.name = "Idle banner actual Home before leaving"
         before.lifetime = .keepAlways
@@ -694,7 +697,7 @@ final class AccessibilityJourneyUITests: XCTestCase {
         XCTAssertFalse(artwork.isHittable, "Offscreen idle art must not remain an interactive overlay")
         app.tabBars.buttons["Home"].tap()
         XCTAssertTrue(artwork.waitForExistence(timeout: timeout))
-        XCTAssertTrue(artwork.isHittable)
+        XCTAssertFalse(artwork.isHittable, "A returned decorative hero must stay non-interactive.")
 
         XCUIDevice.shared.press(.home)
         app.activate()
