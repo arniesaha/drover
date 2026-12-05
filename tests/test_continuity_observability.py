@@ -355,8 +355,12 @@ def test_dashboard_json_continuity_row():
 
     variables = {item["name"]: item for item in dashboard["templating"]["list"]}
     assert variables["datasource"]["current"]["text"] == "Prometheus"
-    assert variables["job"]["includeAll"] is True
-    assert variables["job"]["allValue"] == ".*"
+    assert variables["job"]["current"] == {
+        "text": "drover-metrics",
+        "value": "drover-metrics",
+    }
+    assert variables["job"].get("includeAll") is not True
+    assert "allValue" not in variables["job"]
     for panel in panels:
         if panel.get("type") != "row":
             assert panel.get("datasource", {}).get("type") == "prometheus"
@@ -365,7 +369,9 @@ def test_dashboard_json_continuity_row():
     expressions = [
         target["expr"] for panel in panels for target in panel.get("targets", [])
     ]
-    assert all('job=~"$job"' in expr for expr in expressions)
+    assert all('job=~"$job"' in expr or 'job="$job"' in expr for expr in expressions)
+    scrape_up = next(panel for panel in panels if panel["title"] == "Scrape Target UP")
+    assert scrape_up["targets"][0]["expr"] == 'min(up{job="$job"})'
 
     # 'up' is Prometheus's scrape metric. Every Drover metric below is emitted
     # by the producer contract rather than invented by the dashboard.
@@ -427,7 +433,12 @@ def test_dashboard_json_continuity_row():
     quality = next(
         panel for panel in panels if panel["title"] == "Overall Cached Quality"
     )
-    assert (
-        quality["fieldConfig"]["defaults"]["mappings"][0]["options"]["1"]["text"]
-        == "UNKNOWN"
+    assert quality["fieldConfig"]["defaults"]["unit"] == "percentunit"
+    assert quality["fieldConfig"]["defaults"]["noValue"].startswith("Unknown")
+    assert quality["targets"][0]["expr"] == (
+        'drover_quality_score{category="overall",job=~"$job"} '
+        "unless on(job, instance) "
+        '(drover_metrics_audit_cache_stale{job=~"$job"} == 1) '
+        "unless on(job, instance) "
+        '(drover_quality_status{category="overall",status="unknown",job=~"$job"} == 1)'
     )

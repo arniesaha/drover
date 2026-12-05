@@ -38,13 +38,9 @@
                     "query": "label_values(drover_quality_status, job)",
                     "refId": "PrometheusVariableQueryEditor-VariableQuery"
                 },
-                "includeAll": true,
-                "allValue": ".*",
                 "current": {
-                    "text": "All",
-                    "value": [
-                        "$__all"
-                    ]
+                    "text": "drover-metrics",
+                    "value": "drover-metrics"
                 },
                 "refresh": 2
             }
@@ -89,7 +85,7 @@
             },
             "targets": [
                 {
-                    "expr": "min(up{job=~\"$job\"})",
+                    "expr": "min(up{job=\"$job\"})",
                     "refId": "A"
                 }
             ]
@@ -176,7 +172,7 @@
             "id": 4,
             "type": "stat",
             "title": "Overall Cached Quality",
-            "description": "0 means a cached verdict exists, not success; 1 explicitly means Unknown.",
+            "description": "The actual 0\u20131 overall quality score is shown only when the audit cache is fresh and the producer does not mark the verdict unknown.",
             "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -189,28 +185,14 @@
             },
             "fieldConfig": {
                 "defaults": {
-                    "noValue": "Unknown / no quality telemetry",
-                    "mappings": [
-                        {
-                            "type": "value",
-                            "options": {
-                                "0": {
-                                    "text": "CACHED \u2014 inspect detail",
-                                    "color": "blue"
-                                },
-                                "1": {
-                                    "text": "UNKNOWN",
-                                    "color": "gray"
-                                }
-                            }
-                        }
-                    ]
+                    "noValue": "Unknown \u2014 audit cache stale, quality unknown, or absent",
+                    "unit": "percentunit"
                 },
                 "overrides": []
             },
             "targets": [
                 {
-                    "expr": "max(drover_quality_status{category=\"overall\",status=\"unknown\",job=~\"$job\"})",
+                    "expr": "drover_quality_score{category=\"overall\",job=~\"$job\"} unless on(job, instance) (drover_metrics_audit_cache_stale{job=~\"$job\"} == 1) unless on(job, instance) (drover_quality_status{category=\"overall\",status=\"unknown\",job=~\"$job\"} == 1)",
                     "refId": "A"
                 }
             ]
