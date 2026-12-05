@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -338,25 +339,128 @@ def test_dashboard_json_continuity_row():
     assert dashboard["title"] == "Drover Pipeline Observatory"
     panels = dashboard.get("panels", [])
 
-    # Find the row panel
-    row_panels = [
-        p
-        for p in panels
-        if p.get("type") == "row" and p.get("title") == "Continuity Health & Latency"
-    ]
-    assert len(row_panels) == 1
-
+    assert len(panels) == 25
     panel_titles = {p.get("title") for p in panels}
-    expected_titles = {
-        "Continuity Health & Latency",
-        "Pending Wakes by Age",
-        "Wake-to-Consume & Consume-to-Ack Latency",
-        "Active Owner Leases & Epochs",
-        "Attributed Continuity Alerts",
-    }
-    assert expected_titles.issubset(panel_titles)
+    assert {
+        "Scrape Target UP",
+        "Telemetry Audit Cache",
+        "Overall Cached Quality",
+        "Durable Delivery Recovery",
+        "Native Continuity",
+        "Derived-Memory Ledger",
+        "Harness Delivery and Compatibility",
+        "Cached Audit Coverage (fresh cache only)",
+        "Bounded Analytics and Advisory Work",
+    }.issubset(panel_titles)
 
-    # Check datasource bindings
+    variables = {item["name"]: item for item in dashboard["templating"]["list"]}
+    assert variables["datasource"]["current"]["text"] == "Prometheus"
+    assert variables["job"]["current"] == {
+        "text": "drover-metrics",
+        "value": "drover-metrics",
+    }
+    assert variables["job"].get("includeAll") is not True
+    assert "allValue" not in variables["job"]
     for panel in panels:
         if panel.get("type") != "row":
             assert panel.get("datasource", {}).get("type") == "prometheus"
+            assert panel["datasource"]["uid"] == "${datasource}"
+
+    expressions = [
+        target["expr"] for panel in panels for target in panel.get("targets", [])
+    ]
+    assert all('job=~"$job"' in expr or 'job="$job"' in expr for expr in expressions)
+    scrape_up = next(panel for panel in panels if panel["title"] == "Scrape Target UP")
+    assert scrape_up["targets"][0]["expr"] == 'min(up{job="$job"})'
+
+    # 'up' is Prometheus's scrape metric. Every Drover metric below is emitted
+    # by the producer contract rather than invented by the dashboard.
+    emitted_metrics = {
+        "drover_advisory_plane_window_max_seconds",
+        "drover_advisory_plane_window_seconds",
+        "drover_analytics_foreground_requests",
+        "drover_analytics_maintenance_active",
+        "drover_bundle_ready_percent",
+        "drover_continuity_dead_letter",
+        "drover_continuity_pending_wakes",
+        "drover_continuity_stuck_owner_turn",
+        "drover_continuity_stuck_wakes",
+        "drover_harness_dropped_events_total",
+        "drover_harness_legacy_unsequenced_events",
+        "drover_harness_mixed_sequence_sessions",
+        "drover_harness_orphaned_events_total",
+        "drover_harness_undelivered_events_total",
+        "drover_memory_job_oldest_lease_seconds",
+        "drover_memory_job_oldest_pending_seconds",
+        "drover_memory_jobs",
+        "drover_metrics_audit_cache_stale",
+        "drover_metrics_audit_last_success_timestamp_seconds",
+        "drover_metrics_audit_refresh_error",
+        "drover_quality_score",
+        "drover_quality_status",
+        "drover_session_embedding_coverage_percent",
+        "drover_span_embedding_coverage_percent",
+        "drover_summary_coverage_percent",
+        "drover_usage_rollup_last_pass_seconds",
+        "drover_work_item_delivery_dead_lettered",
+        "drover_work_item_delivery_failed",
+        "drover_work_item_delivery_lag_seconds",
+        "drover_work_item_delivery_pending",
+        "drover_work_item_delivery_sent",
+    }
+    queried_metrics = set().union(
+        *(set(re.findall(r"\bdrover_[a-z0-9_]+", expr)) for expr in expressions)
+    )
+    assert queried_metrics <= emitted_metrics
+
+    rate_metrics = set().union(
+        *(set(re.findall(r"rate\((drover_[a-z0-9_]+)", expr)) for expr in expressions)
+    )
+    assert rate_metrics == {
+        "drover_harness_dropped_events_total",
+        "drover_harness_orphaned_events_total",
+        "drover_harness_undelivered_events_total",
+        "drover_work_item_delivery_failed",
+        "drover_work_item_delivery_sent",
+    }
+
+    coverage = next(panel for panel in panels if panel["title"] == "Coverage")
+    assert all(
+        "unless on(job, instance)" in target["expr"]
+        and "drover_metrics_audit_cache_stale" in target["expr"]
+        for target in coverage["targets"]
+    )
+
+    def assert_neutral_unknown(panel):
+        defaults = panel["fieldConfig"]["defaults"]
+        assert defaults["noValue"] == "Unknown"
+        assert [
+            mapping["options"]
+            for mapping in defaults["mappings"]
+            if mapping["type"] == "special"
+        ] == [
+            {"match": "null", "result": {"text": "Unknown", "color": "gray"}},
+            {"match": "nan", "result": {"text": "Unknown", "color": "gray"}},
+        ]
+
+    age = next(
+        panel for panel in panels if panel["title"] == "Last Successful Audit Age"
+    )
+    assert_neutral_unknown(age)
+    quality = next(
+        panel for panel in panels if panel["title"] == "Overall Cached Quality"
+    )
+    assert quality["fieldConfig"]["defaults"]["unit"] == "percentunit"
+    assert quality["fieldConfig"]["defaults"]["thresholds"]["steps"] == [
+        {"color": "red", "value": None},
+        {"color": "yellow", "value": 0.7},
+        {"color": "green", "value": 0.9},
+    ]
+    assert_neutral_unknown(quality)
+    assert quality["targets"][0]["expr"] == (
+        'drover_quality_score{category="overall",job=~"$job"} '
+        "unless on(job, instance) "
+        '(drover_metrics_audit_cache_stale{job=~"$job"} == 1) '
+        "unless on(job, instance) "
+        '(drover_quality_status{category="overall",status="unknown",job=~"$job"} == 1)'
+    )

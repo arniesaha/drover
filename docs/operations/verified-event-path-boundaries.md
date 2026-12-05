@@ -333,13 +333,12 @@ The Prometheus exporter includes continuity health gauges:
 
 ### Pipeline Observatory Dashboard
 
-`deploy/grafana/drover-pipeline-observatory.json` provides the "Continuity Health
-& Latency" dashboard row displaying:
-
-- Pending Wakes by Age
-- Wake-to-Consume & Consume-to-Ack Latency
-- Active Owner Leases & Epochs
-- Attributed Continuity Alerts
+`deploy/grafana/drover-pipeline-observatory.json` provides a bounded,
+job-scoped operations dashboard. It shows durable-delivery, continuity,
+derived-memory, harness, fresh-cache quality, and bounded analytics signals
+without treating optional enrichment or historical retained backlog as overall
+runtime health. Provisioning, migration, and no-data semantics are documented
+in `docs/operations/grafana-pipeline-observatory.md`.
 
 ### Durable Audit & Rule Events
 
