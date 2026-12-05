@@ -1,6 +1,7 @@
 """Bounded ASC processing/compliance/internal distribution; never log API bodies."""
 
 import base64
+import hashlib
 import hmac
 import json
 import re
@@ -257,6 +258,21 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class GetOnlyClient:
+    """A narrow facade which cannot issue an ASC mutation request."""
+
+    def __init__(self, client):
+        self._client = client
+
+    def get(self, path, *, deadline):
+        return self._client.request("GET", path, deadline=deadline)
+
+    def collection(self, path, *, params=None, deadline, max_pages):
+        return self._client.collection(
+            path, params=params, deadline=deadline, max_pages=max_pages
+        )
+
+
 def _inventory_text(value, field):
     if (
         not isinstance(value, str)
@@ -266,6 +282,399 @@ def _inventory_text(value, field):
     ):
         raise Rejected(f"ASC inventory {field} is incomplete")
     return value
+
+
+def _public_text(value, field, *, limit=4096, multiline=False, allow_blank=False):
+    if (
+        not isinstance(value, str)
+        or (not allow_blank and not value.strip())
+        or len(value) > limit
+        or any(
+            ord(character) < 32 and (not multiline or character not in "\n\r\t")
+            for character in value
+        )
+    ):
+        raise Rejected(f"ASC public metadata {field} is incomplete")
+    return value
+
+
+def _public_optional_text(attributes, field, *, limit=4096, multiline=False):
+    value = attributes.get(field)
+    return (
+        None
+        if value is None
+        else _public_text(
+            value, field, limit=limit, multiline=multiline, allow_blank=True
+        )
+    )
+
+
+def _public_optional(reader, stage, operation):
+    """Return a fixed capability state; never retain an ASC error body."""
+    try:
+        return "available", operation()
+    except Rejected as error:
+        if error.http_status == 403:
+            return "denied", None
+        if error.http_status == 404:
+            return "not-exposed", None
+        raise InventoryFailure(stage, error) from None
+    except Retryable as error:
+        raise InventoryFailure(stage, error) from None
+
+
+def public_version_readback(
+    reader, bundle_id, *, timeout=60, max_pages=2, max_versions=20, clock=time.monotonic
+):
+    """Read bounded public App Store metadata through a GET-only facade.
+
+    This deliberately excludes resource IDs, review contacts, demo credentials,
+    attachment URLs, asset URLs, and all mutation-capable transport methods.
+    """
+    if (
+        not isinstance(bundle_id, str)
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,190}", bundle_id)
+        or not 0 < timeout <= 120
+        or isinstance(max_pages, bool)
+        or not isinstance(max_pages, int)
+        or not 1 <= max_pages <= 2
+        or isinstance(max_versions, bool)
+        or not isinstance(max_versions, int)
+        or not 1 <= max_versions <= 20
+    ):
+        raise Rejected("invalid ASC public readback bounds")
+    deadline = clock() + timeout
+
+    def collect(stage, path, params, *, pages=max_pages):
+        try:
+            return reader.collection(
+                path, params=params, deadline=deadline, max_pages=pages
+            )
+        except (Rejected, Retryable) as error:
+            raise InventoryFailure(stage, error) from None
+
+    apps = collect(
+        "public-app", "/v1/apps", {"filter[bundleId]": bundle_id, "limit": 2}, pages=1
+    )
+    if len(apps) != 1 or not isinstance(apps[0], dict):
+        raise Rejected("ASC public app record is missing or ambiguous")
+    app_id = _inventory_text(apps[0].get("id"), "app")
+
+    def read(stage, path):
+        return _public_optional(
+            reader, stage, lambda: reader.get(path, deadline=deadline)
+        )
+
+    versions_data = collect(
+        "public-versions",
+        f"/v1/apps/{app_id}/appStoreVersions",
+        {"limit": min(max_versions, 50)},
+    )
+    if len(versions_data) > max_versions:
+        raise Rejected("ASC public readback exceeds version limit")
+    versions = []
+    for version_data in versions_data:
+        if not isinstance(version_data, dict) or not isinstance(
+            version_data.get("attributes"), dict
+        ):
+            raise Rejected("ASC public version metadata is incomplete")
+        version_id = _inventory_text(version_data.get("id"), "version")
+        attributes = version_data["attributes"]
+        version = {
+            "version": _public_text(attributes.get("versionString"), "version"),
+            "status": _public_text(attributes.get("appStoreState"), "status"),
+            "release_type": _public_text(attributes.get("releaseType"), "release type"),
+        }
+        build_status, build = read(
+            "public-build", f"/v1/appStoreVersions/{version_id}/build"
+        )
+        if build_status == "available":
+            if (
+                not isinstance(build, dict)
+                or "data" not in build
+                or set(build) - {"data", "links", "meta"}
+            ):
+                raise Rejected("ASC public build response is malformed")
+            build_data = build.get("data")
+        else:
+            build_data = None
+        if build_status == "available" and build_data is not None:
+            if not isinstance(build_data, dict) or not isinstance(
+                build_data.get("attributes"), dict
+            ):
+                raise Rejected("ASC public build metadata is incomplete")
+            version["build"] = {
+                "status": "available",
+                "version": _public_text(
+                    build_data["attributes"].get("version"), "build"
+                ),
+            }
+        else:
+            version["build"] = {
+                "status": "missing" if build_status == "available" else build_status
+            }
+
+        review_status, review = read(
+            "public-review-detail",
+            f"/v1/appStoreVersions/{version_id}/appStoreReviewDetail",
+        )
+        if review_status == "available":
+            if (
+                not isinstance(review, dict)
+                or "data" not in review
+                or set(review) - {"data", "links", "meta"}
+            ):
+                raise Rejected("ASC public review response is malformed")
+            review_data = review.get("data")
+        else:
+            review_data = None
+        if review_status == "available" and review_data is not None:
+            if not isinstance(review_data, dict) or not isinstance(
+                review_data.get("attributes"), dict
+            ):
+                raise Rejected("ASC public review metadata is incomplete")
+            review_attributes = review_data["attributes"]
+            notes = review_attributes.get("notes")
+            if notes is not None:
+                _public_text(notes, "review notes", multiline=True, allow_blank=True)
+            contacts = {
+                f"{field}_present": isinstance(review_attributes.get(source), str)
+                and bool(review_attributes[source].strip())
+                for field, source in (
+                    ("contact_first_name", "contactFirstName"),
+                    ("contact_last_name", "contactLastName"),
+                    ("contact_phone", "contactPhone"),
+                    ("contact_email", "contactEmail"),
+                )
+            }
+            required = review_attributes.get("demoAccountRequired")
+            if required is not None and not isinstance(required, bool):
+                raise Rejected("ASC public review metadata is incomplete")
+            version["review"] = {
+                "status": "available",
+                "notes_present": notes is not None,
+                "notes_length": len(notes) if isinstance(notes, str) else 0,
+                "notes_sha256": (
+                    hashlib.sha256(notes.encode("utf-8")).hexdigest()
+                    if isinstance(notes, str)
+                    else None
+                ),
+                **contacts,
+                "contact_details_complete": all(contacts.values()),
+                "demo_account_required": required,
+                "demo_credentials_complete": all(
+                    isinstance(review_attributes.get(field), str)
+                    and bool(review_attributes[field].strip())
+                    for field in ("demoAccountName", "demoAccountPassword")
+                ),
+            }
+        else:
+            version["review"] = {
+                "status": "missing" if review_status == "available" else review_status
+            }
+
+        localizations = collect(
+            "public-version-localizations",
+            f"/v1/appStoreVersions/{version_id}/appStoreVersionLocalizations",
+            {"limit": 50},
+        )
+        rendered_localizations = []
+        for localization in localizations:
+            if not isinstance(localization, dict) or not isinstance(
+                localization.get("attributes"), dict
+            ):
+                raise Rejected("ASC public localization metadata is incomplete")
+            localization_id = _inventory_text(localization.get("id"), "localization")
+            details = localization["attributes"]
+            rendered = {"locale": _public_text(details.get("locale"), "locale")}
+            for source, target in (
+                ("description", "description"),
+                ("keywords", "keywords"),
+                ("marketingUrl", "marketing_url"),
+                ("supportUrl", "support_url"),
+                ("whatsNew", "whats_new"),
+            ):
+                value = _public_optional_text(
+                    details, source, multiline=source in {"description", "whatsNew"}
+                )
+                if value is not None:
+                    rendered[target] = value
+            screenshot_status, sets = _public_optional(
+                reader,
+                "public-screenshot-sets",
+                lambda: reader.collection(
+                    f"/v1/appStoreVersionLocalizations/{localization_id}/appScreenshotSets",
+                    params={"limit": 50},
+                    deadline=deadline,
+                    max_pages=max_pages,
+                ),
+            )
+            screenshots = []
+            if screenshot_status == "available":
+                for screenshot_set in sets:
+                    if not isinstance(screenshot_set, dict) or not isinstance(
+                        screenshot_set.get("attributes"), dict
+                    ):
+                        raise Rejected("ASC public screenshot set is incomplete")
+                    set_id = _inventory_text(screenshot_set.get("id"), "screenshot set")
+                    device_class = _public_text(
+                        screenshot_set["attributes"].get("screenshotDisplayType"),
+                        "device class",
+                    )
+                    image_status, images = _public_optional(
+                        reader,
+                        "public-screenshots",
+                        lambda: reader.collection(
+                            f"/v1/appScreenshotSets/{set_id}/appScreenshots",
+                            params={"limit": 50},
+                            deadline=deadline,
+                            max_pages=max_pages,
+                        ),
+                    )
+                    if image_status != "available":
+                        screenshots.append(
+                            {"device_class": device_class, "status": image_status}
+                        )
+                        continue
+                    images = [] if images is None else images
+                    items = []
+                    for image in images:
+                        attributes = (
+                            image.get("attributes") if isinstance(image, dict) else None
+                        )
+                        asset = (
+                            attributes.get("imageAsset")
+                            if isinstance(attributes, dict)
+                            else None
+                        )
+                        state = (
+                            attributes.get("assetDeliveryState")
+                            if isinstance(attributes, dict)
+                            else None
+                        )
+                        if not isinstance(asset, dict) or not isinstance(state, dict):
+                            raise Rejected(
+                                "ASC public screenshot metadata is incomplete"
+                            )
+                        width, height = asset.get("width"), asset.get("height")
+                        if not all(
+                            isinstance(value, int)
+                            and not isinstance(value, bool)
+                            and 0 < value <= 20000
+                            for value in (width, height)
+                        ):
+                            raise Rejected(
+                                "ASC public screenshot dimensions are incomplete"
+                            )
+                        items.append(
+                            {
+                                "filename_present": isinstance(
+                                    attributes.get("fileName"), str
+                                ),
+                                "width": width,
+                                "height": height,
+                                "upload_state": _public_text(
+                                    state.get("state"), "screenshot state"
+                                ),
+                            }
+                        )
+                    screenshots.append(
+                        {
+                            "device_class": device_class,
+                            "status": "available",
+                            "count": len(items),
+                            "images": items,
+                        }
+                    )
+            rendered["screenshots"] = {"status": screenshot_status, "sets": screenshots}
+            rendered_localizations.append(rendered)
+        version["localizations"] = sorted(
+            rendered_localizations, key=lambda row: row["locale"]
+        )
+        versions.append(version)
+
+    info_status, infos = _public_optional(
+        reader,
+        "public-app-infos",
+        lambda: reader.collection(
+            f"/v1/apps/{app_id}/appInfos",
+            params={"limit": 2},
+            deadline=deadline,
+            max_pages=1,
+        ),
+    )
+    app_info = {"status": info_status, "records": []}
+    if info_status == "available":
+        if not infos:
+            app_info["status"] = "missing"
+        for info in infos:
+            if not isinstance(info, dict) or not isinstance(
+                info.get("attributes"), dict
+            ):
+                raise Rejected("ASC app info record is incomplete")
+            info_id = _inventory_text(info.get("id"), "app info")
+            info_attributes = info["attributes"]
+            record = {
+                "localizations": [],
+                "age_rating": {
+                    "status": "missing",
+                    "present": False,
+                    "selections_inventoried": False,
+                },
+            }
+            for source, target in (
+                ("appStoreState", "app_store_state"),
+                ("state", "state"),
+            ):
+                value = _public_optional_text(info_attributes, source)
+                if value is not None:
+                    record[target] = value
+            info_localizations = collect(
+                "public-app-info-localizations",
+                f"/v1/appInfos/{info_id}/appInfoLocalizations",
+                {"limit": 50},
+            )
+            for localization in info_localizations:
+                attributes = (
+                    localization.get("attributes")
+                    if isinstance(localization, dict)
+                    else None
+                )
+                if not isinstance(attributes, dict):
+                    raise Rejected("ASC app info localization is incomplete")
+                row = {
+                    "locale": _public_text(attributes.get("locale"), "app info locale")
+                }
+                for source, target in (
+                    ("name", "name"),
+                    ("subtitle", "subtitle"),
+                    ("privacyPolicyUrl", "privacy_policy_url"),
+                ):
+                    value = _public_optional_text(attributes, source)
+                    if value is not None:
+                        row[target] = value
+                record["localizations"].append(row)
+            record["localizations"].sort(key=lambda row: row["locale"])
+            age_status, age = read(
+                "public-age-rating", f"/v1/appInfos/{info_id}/ageRatingDeclaration"
+            )
+            if age_status == "available" and (
+                not isinstance(age, dict)
+                or "data" not in age
+                or set(age) - {"data", "links", "meta"}
+            ):
+                raise Rejected("ASC public age rating response is malformed")
+            record["age_rating"] = {
+                "status": age_status,
+                "present": bool(isinstance(age, dict) and age.get("data") is not None),
+                "selections_inventoried": False,
+            }
+            app_info["records"].append(record)
+    return {
+        "bundle_id": bundle_id,
+        "versions": versions,
+        "app_info": app_info,
+    }
 
 
 def inventory(

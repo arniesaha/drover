@@ -13,6 +13,11 @@ on:
         required: false
         default: false
         type: boolean
+      public_version_readback:
+        description: Read saved public App Store version metadata with GET-only reads
+        required: false
+        default: false
+        type: boolean
       candidate_version:
         description: Existing marketing version for candidate availability only
         required: false
@@ -85,8 +90,11 @@ jobs:
                 pass
             raise SystemExit("ASC inventory credential unavailable; private diagnostics discarded")
         PY
+    - name: Validate inventory mode
+      if: ${{ (inputs.prerelease_access_probe && inputs.candidate_build_availability) || (inputs.prerelease_access_probe && inputs.public_version_readback) || (inputs.candidate_build_availability && inputs.public_version_readback) }}
+      run: exit 1
     - name: Query App Store Connect inventory
-      if: ${{ !inputs.prerelease_access_probe && !inputs.candidate_build_availability }}
+      if: ${{ !inputs.prerelease_access_probe && !inputs.candidate_build_availability && !inputs.public_version_readback }}
       env:
         DROVER_APPSTORE_API_KEY_ID: ${{ secrets.DROVER_APPSTORE_API_KEY_ID }}
         DROVER_APPSTORE_API_ISSUER_ID: ${{ secrets.DROVER_APPSTORE_API_ISSUER_ID }}
@@ -99,7 +107,7 @@ jobs:
           --output "$RUNNER_TEMP/app-store-connect-inventory.json" \
           --diagnostic-output "$RUNNER_TEMP/app-store-connect-inventory-diagnostic.json"
     - name: Diagnose App Store Connect prerelease access
-      if: ${{ inputs.prerelease_access_probe }}
+      if: ${{ inputs.prerelease_access_probe && !inputs.candidate_build_availability && !inputs.public_version_readback }}
       env:
         DROVER_APPSTORE_API_KEY_ID: ${{ secrets.DROVER_APPSTORE_API_KEY_ID }}
         DROVER_APPSTORE_API_ISSUER_ID: ${{ secrets.DROVER_APPSTORE_API_ISSUER_ID }}
@@ -115,7 +123,7 @@ jobs:
           --prerelease-access-probe \
           --expected-key-id-env
     - name: Verify existing internal TestFlight candidate availability
-      if: ${{ inputs.candidate_build_availability && !inputs.prerelease_access_probe }}
+      if: ${{ inputs.candidate_build_availability && !inputs.prerelease_access_probe && !inputs.public_version_readback }}
       env:
         DROVER_APPSTORE_API_KEY_ID: ${{ secrets.DROVER_APPSTORE_API_KEY_ID }}
         DROVER_APPSTORE_API_ISSUER_ID: ${{ secrets.DROVER_APPSTORE_API_ISSUER_ID }}
@@ -134,6 +142,20 @@ jobs:
           --candidate-version "$CANDIDATE_VERSION" \
           --candidate-build "$CANDIDATE_BUILD" \
           --internal-group "$CANDIDATE_INTERNAL_GROUP"
+    - name: Read saved public App Store version metadata
+      if: ${{ inputs.public_version_readback && !inputs.prerelease_access_probe && !inputs.candidate_build_availability }}
+      env:
+        DROVER_APPSTORE_API_KEY_ID: ${{ secrets.DROVER_APPSTORE_API_KEY_ID }}
+        DROVER_APPSTORE_API_ISSUER_ID: ${{ secrets.DROVER_APPSTORE_API_ISSUER_ID }}
+      run: |
+        python3 scripts/ios/testflight_inventory.py \
+          --bundle-id com.arnab.drover \
+          --api-key-id "$DROVER_APPSTORE_API_KEY_ID" \
+          --api-issuer "$DROVER_APPSTORE_API_ISSUER_ID" \
+          --private-key "$RUNNER_TEMP/drover-asc-inventory-key/AuthKey_${DROVER_APPSTORE_API_KEY_ID}.p8" \
+          --output "$RUNNER_TEMP/app-store-connect-public-version-readback.json" \
+          --diagnostic-output "$RUNNER_TEMP/app-store-connect-inventory-diagnostic.json" \
+          --public-version-readback
     - name: Remove transient ASC credential
       if: always()
       run: |
@@ -159,6 +181,7 @@ jobs:
         path: |
           ${{ runner.temp }}/app-store-connect-inventory.json
           ${{ runner.temp }}/app-store-connect-candidate-availability.json
+          ${{ runner.temp }}/app-store-connect-public-version-readback.json
           ${{ runner.temp }}/app-store-connect-inventory-diagnostic.json
         if-no-files-found: ignore
         retention-days: 7
