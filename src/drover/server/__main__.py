@@ -1775,8 +1775,14 @@ def pair_cmd(ctx: click.Context, label: str) -> None:
 
 @main.command(name="pair-host")
 @click.option("--name", required=True, help="Host id for the machine being added")
+@click.option(
+    "--join-url",
+    "join_url_only",
+    is_flag=True,
+    help="Print only the single-use join URL for installer automation.",
+)
 @click.pass_context
-def pair_host_cmd(ctx: click.Context, name: str) -> None:
+def pair_host_cmd(ctx: click.Context, name: str, join_url_only: bool) -> None:
     """Print the one-liner that joins another machine to this fleet."""
     cfg = _resolve_config(
         ctx.obj["config_path"], allow_missing_default=True, validate_analytics=False
@@ -1789,6 +1795,9 @@ def pair_host_cmd(ctx: click.Context, name: str) -> None:
     )
     host_port, tls = _advertised_pairing_endpoint(cfg)
     url = pairing_url(host_port, minted["code"], minted["fleet_name"], tls=tls)
+    if join_url_only:
+        click.echo(url)
+        return
     minutes = max(minted["expires_in_seconds"] // 60, 1)
 
     click.echo("")
