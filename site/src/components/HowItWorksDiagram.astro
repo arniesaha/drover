@@ -1,6 +1,6 @@
 ---
 // Step-by-step architecture flow diagram:
-// Orchestrator -> Drover hub -> hosts (Mac/Linux, harnesses: Claude Code, Codex, Antigravity...) -> phone
+// Controls -> Drover runtime -> hosts (Mac/Linux, supported harnesses) -> optional phone control.
 // Progressive enhancement with scroll-driven build-up, zero heavy animation libraries,
 // and full prefers-reduced-motion support.
 
@@ -16,56 +16,56 @@ interface Step {
 
 const steps: Step[] = [
   {
-    id: 'orchestrator',
+    id: 'controls',
     num: '01',
-    badge: 'Intent & Planning',
-    title: 'Orchestrators',
-    summary: 'You meet your orchestrator first. It plans tasks, writes prompts, and decides what to build.',
+    badge: 'Authenticated controls',
+    title: 'Controls',
+    summary: 'Use the iOS app, web cockpit, CLI, HTTP API or MCP client to request work and read bounded context.',
     points: [
-      'Claude Code (lead interactive orchestrator)',
-      'OpenClaw (multi-agent loops & research)',
-      'Hermes and custom automation scripts',
-      'Queries Drover MCP (:7077) for past context',
+      'iOS, web cockpit and CLI controls',
+      'Connected agents and scripts through API or MCP',
+      'Bearer credentials on private networks',
+      'External planning stays outside the process boundary',
     ],
     tone: 'teal',
   },
   {
     id: 'hub',
     num: '02',
-    badge: 'Coordination & Memory',
-    title: 'Drover Hub',
-    summary: 'The layer below. drover-server coordinates the fleet, routes operations, and holds durable memory.',
+    badge: 'Session runtime & state',
+    title: 'Drover runtime',
+    summary: 'drover-server routes authenticated operations and retains durable operational state and history.',
     points: [
-      'Fleet Router: routes turns; never runs remote commands itself',
+      'Routes turns; never runs remote commands itself',
       'PostgreSQL control store: fleet state, sessions, outbox',
-      'DuckLake analytical lake: append-only facts & parquet receipts',
-      'Portable profile: carries preferences across sessions',
+      'DuckLake: explicit analytical selection, not core state',
+      'Bounded briefs and recall for the next session',
     ],
     tone: 'ember',
   },
   {
     id: 'hosts',
     num: '03',
-    badge: 'Execution Fleet',
-    title: 'Hosts & Harnesses',
+    badge: 'Owned execution',
+    title: 'Hosts & harnesses',
     summary: 'drover-harnessd runs on your Mac or Linux machines, managing agent processes and files.',
     points: [
       'Any host: Mac Studio, Linux server, laptop, GPU box',
       'Isolated Git worktrees per session',
       'Harness choice: Claude Code, Codex, Antigravity, DeepSeek',
-      'Provider quota routing: route to capacity, not rate limits',
+      'Adapter capabilities declare resume and approval support',
     ],
     tone: 'teal',
   },
   {
     id: 'phone',
     num: '04',
-    badge: 'Control Surface',
-    title: 'Phone in Your Pocket',
-    summary: 'The iOS app is where you make decisions while machines do the heavy lifting.',
+    badge: 'Optional benefit',
+    title: 'Phone control',
+    summary: 'The iOS app lets you inspect and steer from a private network while the host keeps process ownership.',
     points: [
       'Needs-you queue: instant view of blocked agents',
-      '1-tap tool approvals for Claude Code turns',
+      'Tool approvals for Claude Code turns only',
       'Push alerts when runs finish, fail, or request guidance',
       'Live cockpit: provider quota windows & token analytics',
     ],
@@ -77,7 +77,7 @@ const steps: Step[] = [
 <div class="hiw-diagram" id="architecture-flow" role="region" aria-label="Drover architecture and execution flow">
   <div class="flow-header">
     <span class="flow-eyebrow">Interactive architecture</span>
-    <p class="flow-lede">Scroll to trace how intent moves from orchestrator to machines and back to your pocket.</p>
+    <p class="flow-lede">Scroll to trace how controls request owned execution, Drover keeps the durable record, and the next session starts with context.</p>
   </div>
 
   <div class="flow-nav" role="tablist" aria-label="Architecture steps">

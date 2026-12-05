@@ -5,12 +5,12 @@ import LayerStack from '../components/LayerStack.astro';
 import { LINKS } from '../site';
 
 const flow = [
-  { title: 'You send a turn', body: 'The hub finds the session and forwards the turn to its host.' },
+  { title: 'A control requests work', body: 'The iOS app, web cockpit, CLI, HTTP API or MCP client requests an authenticated operation.' },
   { title: 'The host does the work', body: 'The host daemon passes the turn to the agent through a harness adapter.' },
-  { title: 'The hub writes each event once', body: 'One transaction records the event, its payload, a preview and an outbox entry.' },
+  { title: 'The hub records durable state', body: 'One transaction records an event, its payload, a preview and an outbox entry.' },
   { title: 'An exporter publishes facts', body: 'With DuckLake selected, one fenced exporter publishes batches with a receipt.' },
   { title: 'Workers derive memory', body: 'With a model backend, workers write summaries, briefs and embeddings.' },
-  { title: 'Reads verify or refuse', body: 'A query child checks the serving proof. It returns a verified result or "unavailable".' },
+  { title: 'The next session reconnects or receives context', body: 'Native resume is adapter-specific. A handoff creates a new session with bounded context, not a migrated process.' },
 ];
 
 const components = [
@@ -38,10 +38,9 @@ const ports = [
   <section class="page-hero">
     <div class="wrap">
       <span class="eyebrow">Architecture</span>
-      <h1>Two planes, one operator.</h1>
+      <h1>Durable work between your controls and your harnesses.</h1>
       <p class="lede">
-        The <strong>command plane</strong> controls live sessions. The <strong>context plane</strong> keeps what happened.
-        Both run on hardware you control.
+        The <strong>session runtime</strong> routes authenticated control to the host that owns each process. The <strong>durable state</strong> keeps what happened for later sessions. Both run on hardware you control.
       </p>
     </div>
   </section>
@@ -49,8 +48,8 @@ const ports = [
   <section class="section-tight" id="where-drover-fits">
     <div class="wrap">
       <span class="eyebrow">Where Drover fits</span>
-      <h2>Six layers. Drover is the middle three.</h2>
-      <p class="lede">Hover or tap a layer to see its contents and status.</p>
+      <h2>Controls request. Hosts execute. Drover preserves continuity.</h2>
+      <p class="lede">Hover or tap a layer to see its contents and status. External automation stays a client of the API or MCP surface.</p>
       <div class="fit">
         <LayerStack />
       </div>
@@ -60,11 +59,11 @@ const ports = [
   <section class="section band" id="diagram">
     <div class="wrap">
       <span class="eyebrow">Inside Drover</span>
-      <h2>Command plane above, context plane below.</h2>
+      <h2>Controls, owned execution and optional integrations.</h2>
       <div class="fit">
         <ArchitectureDiagram />
       </div>
-      <p class="cap">On a small screen, scroll the diagram sideways.</p>
+      <p class="cap">On a small screen, scroll the diagram sideways. The diagram shows boundaries, not automatic recovery or process migration.</p>
     </div>
   </section>
 
@@ -159,7 +158,7 @@ const ports = [
       <span class="eyebrow">Outcome continuity</span>
       <h2>Bounded coordination, separate owner authority.</h2>
       <p>
-        The coordinator retains durable work intents. For an exact opt-in GitHub delivery mapping, GitHub remains authoritative for PRs, checks and reviews; provider facts can lead to a signed owner wake, lease and ACK after a verified close. An owner verdict remains separate, and the coordinator does not merge or deploy. These are limited pilots, not a general automation guarantee.
+        The coordinator retains durable work intents. For an exact opt-in GitHub delivery mapping, GitHub remains authoritative for PRs, checks and reviews; provider facts can lead to a signed owner wake, lease and ACK after a verified close. An owner verdict remains separate, and the coordinator does not merge or deploy. This is a limited pilot, not general recovery or a general automation guarantee.
       </p>
       <p>
         Read the public <a href={LINKS.doc('outcome-delivery.md')} rel="noopener">outcome delivery guide</a>, <a href={LINKS.doc('operations/verified-event-path-boundaries.md')} rel="noopener">verified flow boundaries</a> and <a href={LINKS.doc('operations/github-acceptance-pilot.md')} rel="noopener">GitHub pilot runbook</a>.

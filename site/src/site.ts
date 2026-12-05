@@ -1,9 +1,9 @@
 // Shared site constants. Keep every outbound URL here so they are easy to audit.
 export const SITE = {
   name: 'Drover',
-  tagline: 'Drive your coding-agent fleet from your pocket.',
+  tagline: 'Your coding agents change. Your work carries on.',
   description:
-    'Drover is one interface above your native coding harnesses. Start work, see what needs attention, answer a question and move a task to the harness with quota to spare, from your phone, on machines you own.',
+    'A local-first execution and continuity layer for coding agents. Run tasks across supported harnesses, preserve their history, and carry context into the next session.',
   url: 'https://drover.fyi',
   repo: 'https://github.com/arniesaha/drover',
   license: 'Apache-2.0',

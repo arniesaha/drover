@@ -23,23 +23,23 @@ const questions = [
   'Which provider still has quota?',
   'What question or approval blocks progress?',
   'Can I start the task on the right machine?',
-  'Can another harness continue without the whole story again?',
+  'Can the next supported session start with the context it needs?',
 ];
 
 const gets = [
-  { icon: 'phone', title: 'Start and steer from your phone', body: 'Pick a host, a harness and a project. Send turns. Answer approvals.' },
-  { icon: 'chart', title: 'See quota before you route', body: 'Provider quota windows sit next to observed activity.' },
-  { icon: 'hand', title: 'Hand off without the retelling', body: 'Continue a session on another harness or host. Drover briefs the new session.' },
-  { icon: 'loop', title: 'Keep sessions through restarts', body: 'Drover keeps the native session identity and the ordered events.' },
+  { icon: 'terminal', title: 'Run work where the harness lives', body: 'A host daemon owns the process, terminal and files on that machine.' },
+  { icon: 'loop', title: 'Reconnect with native resume', body: 'When an adapter supports it, Drover keeps the native resume identity for that harness.' },
+  { icon: 'hand', title: 'Start the next session with context', body: 'A cross-host or cross-harness handoff starts a new session with a bounded brief and recall.' },
+  { icon: 'phone', title: 'Steer when you are away', body: 'See what needs attention, send turns, and answer Claude Code approvals from a private network.' },
   { icon: 'search', title: 'Give agents your history', body: 'MCP tools return past sessions, open loops and touched files.' },
-  { icon: 'profile', title: 'Carry your preferences', body: 'A portable profile reaches each new session, in three privacy tiers.' },
+  { icon: 'chart', title: 'Use optional analytics', body: 'DuckLake, OTLP, AgentWeave and Tempo are explicit integrations, not core requirements.' },
 ] as const;
 
 const shots = [
-  { src: shotFleet, alt: 'Drover iOS fleet view listing three running sessions across two hosts with provider capacity', label: 'Fleet' },
-  { src: shotLaunch, alt: 'Drover iOS new session sheet with host, harness, model and reasoning controls', label: 'Launch' },
-  { src: shotCockpit, alt: 'Drover iOS cockpit showing observed sessions, token totals and busiest projects', label: 'Cockpit' },
-  { src: shotAnalytics, alt: 'Drover iOS analytics view with provider quota windows and usage distributions', label: 'Analytics' },
+  { src: shotFleet, alt: 'Synthetic iOS demo home showing sessions that need attention across three demo hosts', label: 'Sessions' },
+  { src: shotLaunch, alt: 'Synthetic iOS demo session showing a simulated reply and the feedback control', label: 'Steer' },
+  { src: shotCockpit, alt: 'Synthetic iOS demo session showing a Claude Code approval request and Allow once control', label: 'Approval' },
+  { src: shotAnalytics, alt: 'Synthetic iOS demo analytics showing observed projects, sessions and token totals', label: 'Analytics' },
 ];
 ---
 
@@ -48,9 +48,9 @@ const shots = [
     <div class="wrap hero-grid">
       <div class="hero-copy">
         <span class="eyebrow">Self-hosted · open source · free</span>
-        <h1>Drive your coding-agent fleet <span class="hl">from your pocket.</span></h1>
+        <h1>Your coding agents change. <span class="hl">Your work carries on.</span></h1>
         <p class="lede">
-          Start coding tasks on your own machines. See what needs you, answer approvals, and continue work across Claude Code, Codex, Antigravity and DeepSeek Harness.
+          A local-first execution and continuity layer for coding agents. Run tasks across supported harnesses, preserve their history, and carry context into the next session.
         </p>
         <div class="btn-row">
           <a class="btn" href="/docs/getting-started/">Get started</a>
@@ -80,9 +80,9 @@ const shots = [
   <section class="section band">
     <div class="wrap">
       <span class="eyebrow">The mental tax of switching</span>
-      <h2>Every harness is its own world.</h2>
+      <h2>Every harness has its own session boundary.</h2>
       <p class="lede">
-        The native tools are good. The tax comes when you change your habits each time you change the harness.
+        The native tools are good. The cost appears when the process, its context and the next decision are split across machines and harnesses.
       </p>
       <div class="grid cols-3 probs">
         {
@@ -102,11 +102,11 @@ const shots = [
     <div class="wrap one">
       <div>
         <span class="eyebrow">What Drover is</span>
-        <h2>One interface, not one harness.</h2>
+        <h2>Own the execution record, not one harness.</h2>
         <p class="lede">
-          Drover does not replace your harnesses. Each one keeps its own models, tools, credentials and files.
+          Drover does not replace your harnesses. A local host daemon owns each live process and its files. The hub retains durable session state and history that later sessions can use.
         </p>
-        <p class="pull">The common interface is for you.</p>
+        <p class="pull">Keep the work, then choose the next session.</p>
         <ol class="questions">
           {questions.map((q) => <li>{q}</li>)}
         </ol>
@@ -120,8 +120,8 @@ const shots = [
   <section class="section band" id="where-drover-fits">
     <div class="wrap">
       <span class="eyebrow">Where Drover fits</span>
-      <h2>Orchestrators plan. Harnesses do. Drover connects them.</h2>
-      <p class="lede">Hover or tap a layer.</p>
+      <h2>Controls request. Hosts execute. Drover keeps the durable record.</h2>
+      <p class="lede">Hover or tap a layer. External automation is a client, not the process owner.</p>
       <div class="fit">
         <LayerStack compact />
       </div>
@@ -132,8 +132,8 @@ const shots = [
   <section class="section">
     <div class="wrap">
       <span class="eyebrow">What you get</span>
-      <h2>Quota and context are routing state.</h2>
-      <p class="lede">You choose the harness and the host. Drover removes the cost of the switch.</p>
+      <h2>Execution first. Continuity when the session changes.</h2>
+      <p class="lede">You choose the host and harness. Drover preserves a durable record without promising live process migration or universal adapter parity.</p>
       <div class="grid cols-3 gets">
         {
           gets.map((g) => (
@@ -155,7 +155,7 @@ const shots = [
     <div class="wrap caps">
       <div>
         <span class="eyebrow">Harnesses</span>
-        <h2>Drive four. Observe more.</h2>
+        <h2>Drive supported harnesses. Observe others.</h2>
         <p class="lede">Each driven harness has a structured adapter. A terminal is always available.</p>
       </div>
       <div class="cap-table">
@@ -173,22 +173,20 @@ const shots = [
   <section class="section">
     <div class="wrap">
       <span class="eyebrow">Two planes</span>
-      <h2>A command plane and a context plane.</h2>
+      <h2>A runtime for live work, and durable state for the next session.</h2>
       <div class="grid cols-2 planes">
         <div class="plane teal">
           <span class="plane-tag">Command plane · live control</span>
-          <h3>The host remains authoritative.</h3>
+          <h3>The host owns the live process.</h3>
           <p>
-            The hub knows the fleet and routes each operation. A daemon on each host owns the agent processes and the
-            files.
+            The hub routes authenticated operations. A daemon on each host owns the agent process, terminal and files.
           </p>
         </div>
         <div class="plane ember">
           <span class="plane-tag">Context plane · durable memory</span>
-          <h3>Facts first.</h3>
+          <h3>Core state stays self-contained.</h3>
           <p>
-            Core state lives in PostgreSQL. You can select DuckLake for analytical facts. OTLP, AgentWeave and Tempo
-            are optional integrations, not core requirements.
+            PostgreSQL holds operational state and the durable outbox. DuckLake is selected explicitly for analytical facts. OTLP, AgentWeave and Tempo are optional integrations, not core requirements.
           </p>
         </div>
       </div>
@@ -208,8 +206,8 @@ const shots = [
         </a>
         <a class="card" href="/use-cases/#orchestrator">
           <div class="icon ember"><Icon name="fleet" /></div>
-          <h3>One orchestrator, many workers</h3>
-          <p>Send tasks to sessions on several hosts.</p>
+          <h3>Connect controls to owned sessions</h3>
+          <p>Use the API or MCP without moving process ownership.</p>
         </a>
         <a class="card" href="/use-cases/#recall">
           <div class="icon wheat"><Icon name="search" /></div>
@@ -266,7 +264,7 @@ const shots = [
   <section class="section" id="ios">
     <div class="wrap">
       <span class="eyebrow">iOS app</span>
-      <h2>The phone is where you make the next decision.</h2>
+      <h2>Control is available when you are away.</h2>
       <p class="ios-status">
         <span class="tag optin">Internal</span>
         <span>Build it from source or use an internal TestFlight build. No public TestFlight invite or App Store listing is available.</span>
@@ -283,7 +281,7 @@ const shots = [
           ))
         }
       </div>
-      <p class="fine center">Screenshots and the app's built-in Try a demo use synthetic data. They never expose your private hub.</p>
+      <p class="fine center">December 4, 2026 synthetic demo captures. The app's built-in Try a demo never connects to or exposes a private hub.</p>
     </div>
   </section>
 
@@ -291,7 +289,7 @@ const shots = [
 
   <section class="section cta">
     <div class="wrap-narrow center">
-      <h2>Keep the path from thought to action short.</h2>
+      <h2>Keep durable work close to the next session.</h2>
       <div class="btn-row cta-row">
         <a class="btn" href="/how-it-works/">How it works</a>
         <a class="btn ghost" href="/quickstart/">Quickstart</a>
