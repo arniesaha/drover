@@ -474,7 +474,7 @@ class PublicReadbackTransport:
             "/v1/appStoreVersions/private-version-id/appStoreReviewDetail": {
                 "data": {
                     "attributes": {
-                        "notes": "Public review notes",
+                        "notes": "PRIVATE_REVIEW_TOKEN https://private.example/login password=PRIVATE_NOTE_PASSWORD",
                         "contactEmail": "PRIVATE_CONTACT",
                         "demoAccountPassword": "PRIVATE_PASSWORD",
                         "demoAccountRequired": True,
@@ -499,8 +499,8 @@ def test_public_readback_is_get_only_bounded_and_redacts_private_fields(tmp_path
     assert result["versions"][0]["review"] == {
         "status": "available",
         "notes_present": True,
-        "notes_length": 19,
-        "notes_sha256": "72507d4a41769e514507e1ff9e1d8f389ffd577b09f40809cb137ac89101bbd0",
+        "notes_length": 81,
+        "notes_sha256": "81f446fb9d03a5294173a63ede65f7507a01e0b5cefc70097c7e83f38ac3ffaa",
         "contact_first_name_present": False,
         "contact_last_name_present": False,
         "contact_phone_present": False,
@@ -537,6 +537,8 @@ def test_public_readback_is_get_only_bounded_and_redacts_private_fields(tmp_path
         "private.example",
         "PRIVATE_KEY_TOKEN",
         "private-app-id",
+        "PRIVATE_REVIEW_TOKEN",
+        "PRIVATE_NOTE_PASSWORD",
     ):
         assert secret not in rendered
     from ios import testflight_inventory as command
@@ -544,6 +546,8 @@ def test_public_readback_is_get_only_bounded_and_redacts_private_fields(tmp_path
     artifact = tmp_path / "public-readback.json"
     command.write_public_readback(artifact, result)
     assert json.loads(artifact.read_text()) == result
+    assert "PRIVATE_REVIEW_TOKEN" not in artifact.read_text()
+    assert "PRIVATE_NOTE_PASSWORD" not in artifact.read_text()
     with pytest.raises(command.Rejected):
         command.allowlisted_public_readback(result | {"private_key": "PRIVATE_KEY"})
 
@@ -638,6 +642,45 @@ def test_public_readback_rejects_malformed_optional_data_and_boolean_dimensions(
     with pytest.raises(Rejected, match="screenshot dimensions"):
         public_version_readback(
             GetOnlyClient(BooleanDimension()), "com.arnab.drover", clock=lambda: 0
+        )
+
+
+def test_public_readback_requires_data_wrappers_and_accepts_explicit_null():
+    class Wrapper(PublicReadbackTransport):
+        def __init__(self, wrapper):
+            super().__init__()
+            self.wrapper = wrapper
+
+        def request(self, method, path, *, deadline):
+            if path.endswith("/build") or path.endswith("/appStoreReviewDetail"):
+                return self.wrapper
+            return super().request(method, path, deadline=deadline)
+
+    for wrapper in ({}, {"links": {}}):
+        with pytest.raises(Rejected, match="response is malformed"):
+            public_version_readback(
+                GetOnlyClient(Wrapper(wrapper)), "com.arnab.drover", clock=lambda: 0
+            )
+
+    result = public_version_readback(
+        GetOnlyClient(Wrapper({"data": None})),
+        "com.arnab.drover",
+        clock=lambda: 0,
+    )
+    assert result["versions"][0]["build"] == {"status": "missing"}
+    assert result["versions"][0]["review"] == {"status": "missing"}
+
+    class BadAge(Wrapper):
+        def request(self, method, path, *, deadline):
+            if path.endswith("/ageRatingDeclaration"):
+                return {}
+            return super().request(method, path, deadline=deadline)
+
+    with pytest.raises(Rejected, match="age rating response is malformed"):
+        public_version_readback(
+            GetOnlyClient(BadAge({"data": None})),
+            "com.arnab.drover",
+            clock=lambda: 0,
         )
 
 

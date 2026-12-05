@@ -389,7 +389,11 @@ def public_version_readback(
             "public-build", f"/v1/appStoreVersions/{version_id}/build"
         )
         if build_status == "available":
-            if not isinstance(build, dict) or set(build) - {"data", "links", "meta"}:
+            if (
+                not isinstance(build, dict)
+                or "data" not in build
+                or set(build) - {"data", "links", "meta"}
+            ):
                 raise Rejected("ASC public build response is malformed")
             build_data = build.get("data")
         else:
@@ -415,7 +419,11 @@ def public_version_readback(
             f"/v1/appStoreVersions/{version_id}/appStoreReviewDetail",
         )
         if review_status == "available":
-            if not isinstance(review, dict) or set(review) - {"data", "links", "meta"}:
+            if (
+                not isinstance(review, dict)
+                or "data" not in review
+                or set(review) - {"data", "links", "meta"}
+            ):
                 raise Rejected("ASC public review response is malformed")
             review_data = review.get("data")
         else:
@@ -650,6 +658,12 @@ def public_version_readback(
             age_status, age = read(
                 "public-age-rating", f"/v1/appInfos/{info_id}/ageRatingDeclaration"
             )
+            if age_status == "available" and (
+                not isinstance(age, dict)
+                or "data" not in age
+                or set(age) - {"data", "links", "meta"}
+            ):
+                raise Rejected("ASC public age rating response is malformed")
             record["age_rating"] = {
                 "status": age_status,
                 "present": bool(isinstance(age, dict) and age.get("data") is not None),
