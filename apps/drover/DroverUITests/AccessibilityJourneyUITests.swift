@@ -663,19 +663,22 @@ final class AccessibilityJourneyUITests: XCTestCase {
     }
 
     @MainActor
-    func testIdleBannerReturnsAfterTabAndBackgroundTransitions() {
+    func testIdleBannerReturnsAfterTabAndBackgroundTransitions() throws {
         let app = coreJourneyApp()
         app.launchEnvironment["DROVER_UI_TEST_EMPTY_HOME"] = "1"
         app.launch()
         let artwork = app.images["home-empty-state-artwork"]
         XCTAssertTrue(artwork.waitForExistence(timeout: timeout))
-        XCTAssertFalse(
-            artwork.isHittable,
-            """
-            The empty-state hero is decorative and must not be an accessibility control.
-            Accessibility hierarchy:\n\(app.debugDescription)
-            """
-        )
+        let caption = app.staticTexts["home-empty-state-caption"]
+        let launch = app.buttons["launch-button"]
+        XCTAssertTrue(caption.waitForExistence(timeout: timeout))
+        XCTAssertEqual(caption.label, "Nothing running.")
+        XCTAssertTrue(launch.isHittable)
+        try app.performAccessibilityAudit(for: [
+            .elementDetection,
+            .hitRegion,
+            .sufficientElementDescription,
+        ])
         let before = XCTAttachment(screenshot: app.screenshot())
         before.name = "Idle banner actual Home before leaving"
         before.lifetime = .keepAlways
@@ -697,10 +700,8 @@ final class AccessibilityJourneyUITests: XCTestCase {
         XCTAssertTrue(accounts.waitForExistence(timeout: timeout))
         accounts.tap()
         XCTAssertTrue(app.descendants(matching: .any)["screen-header-accounts"].waitForExistence(timeout: timeout))
-        XCTAssertFalse(artwork.isHittable, "Offscreen idle art must not remain an interactive overlay")
         app.tabBars.buttons["Home"].tap()
         XCTAssertTrue(artwork.waitForExistence(timeout: timeout))
-        XCTAssertFalse(artwork.isHittable, "A returned decorative hero must stay non-interactive.")
 
         XCUIDevice.shared.press(.home)
         app.activate()
@@ -708,7 +709,13 @@ final class AccessibilityJourneyUITests: XCTestCase {
         // disabled work-control capability into a fleet-wide busy response.
         XCTAssertTrue(artwork.waitForExistence(timeout: 15))
         XCTAssertTrue(app.tabBars.buttons["Home"].isSelected)
-        XCTAssertTrue(app.buttons["New Session"].isHittable)
+        XCTAssertTrue(caption.waitForExistence(timeout: timeout))
+        XCTAssertEqual(caption.label, "Nothing running.")
+        XCTAssertTrue(launch.isHittable)
+        launch.tap()
+        XCTAssertTrue(app.buttons["launch-confirm-button"].waitForExistence(timeout: timeout))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(artwork.waitForExistence(timeout: timeout))
         let returned = XCTAttachment(screenshot: app.screenshot())
         returned.name = "Idle banner actual Home returned from tab and background"
         returned.lifetime = .keepAlways

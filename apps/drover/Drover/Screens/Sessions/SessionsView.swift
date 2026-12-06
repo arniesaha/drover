@@ -928,7 +928,7 @@ private struct IdleBannerArtwork: View {
 
     var body: some View {
         ZStack {
-            Image("DroverHero")
+            Image(decorative: "DroverHero")
                 .resizable()
                 .aspectRatio(contentMode: .fit)
                 // Preserve one stable inspection handle for UI tests without
@@ -1028,7 +1028,7 @@ private struct NativeHeroPatch: View {
         if let asset {
             GeometryReader { geometry in
                 let side = min(geometry.size.width, geometry.size.height)
-                Image(asset)
+                Image(decorative: asset)
                     .resizable()
                     .interpolation(.high)
                     .frame(
