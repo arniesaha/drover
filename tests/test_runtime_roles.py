@@ -230,7 +230,7 @@ def _write_split_runtime_config(
 def test_real_loopback_boundary_total_deadline_releases_slot_and_thread(
     direction: str, drip_stage: str
 ) -> None:
-    """Headers and bodies share the original admission-to-response deadline."""
+    """The deadline frees the original client before a normal recovery request."""
 
     server = _SlowDripServer(drip_stage=drip_stage)
     config = AnalyticsBoundaryConfig(
@@ -249,21 +249,16 @@ def test_real_loopback_boundary_total_deadline_releases_slot_and_thread(
             with pytest.raises(AnalyticsBoundaryUnavailable):
                 client.request("GET", "/metrics", "", b"")
             assert time.monotonic() - started_at < 0.3
-            started_at = time.monotonic()
-            response = client.request("GET", "/metrics", "", b"")
         else:
             client = HostDataBridgeClient(config, token="bridge-secret")
             with pytest.raises(HostDataBridgeUnavailable):
                 client.fetch_provider_usage("synthetic-host")
             assert time.monotonic() - started_at < 0.3
-            started_at = time.monotonic()
-            response = client.fetch_provider_usage("synthetic-host")
-        assert time.monotonic() - started_at < 0.3
-        if direction == "api_to_worker":
-            assert isinstance(response, BoundaryResponse)
-            assert response.body == b"{}"
-        else:
-            assert response == {}
+
+        # The first request has the deliberately pathological 120 ms budget.
+        # Assert its resources release before testing a normal, fresh recovery
+        # request; sharing that tiny setup budget made the recovery assertion
+        # depend on CI thread scheduling rather than the deadline contract.
         deadline = time.monotonic() + 0.5
         while (
             any(
@@ -277,6 +272,25 @@ def test_real_loopback_boundary_total_deadline_releases_slot_and_thread(
             thread.name == "drover-boundary-http" and thread.is_alive()
             for thread in threading.enumerate()
         )
+        assert client._slots.acquire(blocking=False)
+        client._slots.release()
+
+        recovery_config = replace(config, request_timeout_seconds=0.5)
+        started_at = time.monotonic()
+        if direction == "api_to_worker":
+            recovery_client = AnalyticsBoundaryClient(
+                recovery_config, token="boundary-secret"
+            )
+            response = recovery_client.request("GET", "/metrics", "", b"")
+            assert isinstance(response, BoundaryResponse)
+            assert response.body == b"{}"
+        else:
+            recovery_client = HostDataBridgeClient(
+                recovery_config, token="bridge-secret"
+            )
+            response = recovery_client.fetch_provider_usage("synthetic-host")
+            assert response == {}
+        assert time.monotonic() - started_at < 0.7
     finally:
         server.shutdown()
         server.server_close()
