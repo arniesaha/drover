@@ -166,6 +166,7 @@ def test_validation_only_workflow_is_main_bound_and_cannot_upload_or_distribute(
     assert "version:" in workflow and 'default: "0.2.0"' in workflow
     assert "build:" in workflow and 'default: "25"' in workflow
     assert "validate_testflight_contract.py" in workflow
+    assert "--purpose internal-testflight" in workflow
     assert "upload_testflight.sh" not in workflow
     assert "--upload-app" not in workflow
     assert "distribute(" not in workflow

@@ -19,6 +19,7 @@ def test_production_testflight_is_manual_local_networking_and_credential_isolate
     assert set(workflow["on"]["workflow_dispatch"]["inputs"]) == {
         "version",
         "build",
+        "purpose",
         "internal_group",
         "upload",
     }
@@ -37,6 +38,17 @@ def test_production_testflight_is_manual_local_networking_and_credential_isolate
         == "/Applications/Xcode_26.6.app/Contents/Developer"
     )
     assert "DROVER_TESTFLIGHT_STAGING_URL" not in upload["env"]
+    assert upload["env"]["EXPORT_PURPOSE"] == (
+        "${{ inputs.purpose || 'internal-testflight' }}"
+    )
+    purpose = workflow["on"]["workflow_dispatch"]["inputs"]["purpose"]
+    assert purpose == {
+        "description": "Export purpose: internal-testflight (default) or app-store; export does not submit or release",
+        "required": "false",
+        "default": "internal-testflight",
+        "type": "choice",
+        "options": ["internal-testflight", "app-store"],
+    }
     assert "preflight" not in str(workflow).lower()
     commands = "\n".join(step.get("run", "") for step in upload["steps"])
     assert "--channel testflight-production" in commands
@@ -51,6 +63,7 @@ def test_production_testflight_is_manual_local_networking_and_credential_isolate
         "cleanup_distribution_signing.sh",
     ):
         assert script in commands
+    assert '--purpose "$EXPORT_PURPOSE"' in commands
     cleanup = next(
         s for s in upload["steps"] if s.get("name") == "Remove temporary credentials"
     )

@@ -7,8 +7,10 @@ links; the former internal staging lane and provisioner are retired.
 
 Use [ios-testflight-production.yml](../../../.github/workflows/ios-testflight-production.yml)
 from `main`. Signing and artifact details are in [distribution.md](distribution.md).
-The production lane still exports with `testFlightInternalTestingOnly=true`:
-Apple internal tester distribution is separate from the retired hub restriction.
+The production lane defaults to `--purpose internal-testflight`, which exports
+with `testFlightInternalTestingOnly=true`; Apple internal tester distribution is
+separate from the retired hub restriction. Its bounded `app-store` purpose only
+changes export eligibility and does not submit or release an App Store version.
 
 ## Prerequisites
 

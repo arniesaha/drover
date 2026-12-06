@@ -337,13 +337,27 @@ def test_export_verifies_unpacked_signed_app(chain, bad):
     assert not (root / "export" / "export-record.json").exists()
 
 
-@pytest.mark.parametrize("generate", [False, True])
-def test_export_emits_only_sanitized_ipa_evidence(chain, generate):
+@pytest.mark.parametrize(
+    ("purpose", "generate", "internal_only"),
+    (
+        (None, False, True),
+        (None, True, True),
+        ("app-store", False, False),
+        ("app-store", True, False),
+    ),
+)
+def test_export_emits_only_sanitized_purpose_aware_ipa_evidence(
+    chain, purpose, generate, internal_only
+):
     root, _, export, _, _ = chain
     options = root / "private" / "ExportOptions.plist"
     if generate:
         options.unlink()
-    result = export()
+    elif not internal_only:
+        settings = plistlib.loads(options.read_bytes())
+        settings["testFlightInternalTestingOnly"] = False
+        options.write_bytes(plistlib.dumps(settings))
+    result = export(*(() if purpose is None else ("--purpose", purpose)))
     assert result.returncode == 0, result.stderr
     record = json.loads((root / "export" / "export-record.json").read_text())
     assert record == {
@@ -351,11 +365,13 @@ def test_export_emits_only_sanitized_ipa_evidence(chain, generate):
         "build": "42",
         "bundle_identifier": "com.arnab.drover",
         "ipa_sha256": hashlib.sha256(b"synthetic IPA bytes").hexdigest(),
+        "purpose": purpose or "internal-testflight",
+        "testflight_internal_testing_only": internal_only,
     }
     settings = plistlib.loads(options.read_bytes())
     assert settings["method"] == "app-store-connect"
     assert settings["destination"] == "export"
-    assert settings["testFlightInternalTestingOnly"] is True
+    assert settings["testFlightInternalTestingOnly"] is internal_only
     assert settings["manageAppVersionAndBuildNumber"] is False
     assert settings["provisioningProfiles"]["com.arnab.drover.widget"] == WIDGET_ISSUER
     assert not (options.stat().st_mode & 0o077)
@@ -401,7 +417,6 @@ def test_export_verifies_local_networking_production_ipa(chain):
         ("destination", "upload"),
         ("signingStyle", "automatic"),
         ("method", "debugging"),
-        ("testFlightInternalTestingOnly", False),
         ("manageAppVersionAndBuildNumber", True),
     ],
 )
@@ -415,6 +430,50 @@ def test_export_rejects_options_that_change_distribution_scope(chain, setting, v
     assert result.returncode != 0
     calls = (root / "calls.jsonl").read_text()
     assert "-exportArchive" not in calls
+
+
+@pytest.mark.parametrize(
+    ("purpose", "internal_only"),
+    (("app-store", True), ("internal-testflight", False)),
+)
+def test_export_rejects_supplied_options_that_mismatch_requested_purpose(
+    chain, purpose, internal_only
+):
+    root, _, export, _, _ = chain
+    options = root / "private" / "ExportOptions.plist"
+    content = plistlib.loads(options.read_bytes())
+    content["testFlightInternalTestingOnly"] = internal_only
+    options.write_bytes(plistlib.dumps(content))
+    result = export("--purpose", purpose)
+    assert result.returncode != 0
+    assert "requested purpose" in result.stderr
+    assert "-exportArchive" not in (root / "calls.jsonl").read_text()
+
+
+@pytest.mark.parametrize("value", [None, "false", 0])
+def test_export_rejects_missing_or_nonboolean_internal_only_flag_before_xcode(
+    chain, value
+):
+    root, _, export, _, _ = chain
+    options = root / "private" / "ExportOptions.plist"
+    content = plistlib.loads(options.read_bytes())
+    if value is None:
+        content.pop("testFlightInternalTestingOnly")
+    else:
+        content["testFlightInternalTestingOnly"] = value
+    options.write_bytes(plistlib.dumps(content))
+    result = export()
+    assert result.returncode != 0
+    assert "requested purpose" in result.stderr
+    assert "-exportArchive" not in (root / "calls.jsonl").read_text()
+
+
+def test_export_rejects_unknown_purpose_before_xcode(chain):
+    root, _, export, _, _ = chain
+    result = export("--purpose", "external-testflight")
+    assert result.returncode != 0
+    assert "export purpose" in result.stderr
+    assert not (root / "calls.jsonl").exists()
 
 
 @pytest.mark.parametrize("target", ["directory", "file", "symlink"])
