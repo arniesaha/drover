@@ -51,6 +51,26 @@ check_contains() {
   fi
 }
 
+check_bound_relay_unit() {
+  local unit="$1"
+  if "$PYTHON" - "$unit" <<'PY'
+import shlex
+import sys
+
+line = next(line for line in open(sys.argv[1]) if line.startswith("ExecStart="))
+args = shlex.split(line.removeprefix("ExecStart=").strip())
+assert args[args.index("--host-id") + 1] == "installer-host"
+assert args.count("--host-id") == 1
+assert args.count("--relay") == 1
+assert "--listen" not in args
+PY
+  then
+    pass "first local host unit has its exact bound relay identity"
+  else
+    fail "first local host unit has its exact bound relay identity"
+  fi
+}
+
 REMOTE="$WORK/remote"
 FAKE_BIN="$REMOTE/bin"
 OFFLINE_BIN="$REMOTE/offline bin"
@@ -75,10 +95,12 @@ export FIXTURE_UV_LOG="$REMOTE/uv.log" FIXTURE_PYTHON="$PYTHON"
 printf '%s\n' \
   '#!/usr/bin/env bash' \
   'set -eu' \
-  'url=""; output=""' \
+  'url=""; output=""; body=""' \
   'while [ "$#" -gt 0 ]; do' \
   '  case "$1" in' \
   '    -o) output="$2"; shift 2 ;;' \
+  '    -d) body="$2"; shift 2 ;;' \
+  '    -H) shift 2 ;;' \
   '    --max-time) shift 2 ;;' \
   '    -f*|-s*) shift ;;' \
   '    *) url="$1"; shift ;;' \
@@ -96,6 +118,11 @@ printf '%s\n' \
   '  */drover-0.0.0-py3-none-any.whl) printf "%s" "$FIXTURE_WHEEL_CONTENT" > "$output" ;;' \
   '  */requirements.lock.txt) printf "%s" "$FIXTURE_LOCK_CONTENT" > "$output" ;;' \
   '  http://100.64.0.10:7099/healthz) printf "health %s\\n" "$url" >> "$FIXTURE_CURL_LOG"; printf 204 ;;' \
+  '  http://100.64.0.10:7099/harness/probe) printf "{\"reachable\":true}" ;;' \
+  '  http://100.64.0.10:7099/auth/pair)' \
+  '    case "$body" in *FIRST-HOST*) ;; *) exit 1 ;; esac' \
+  '    printf "{\"token\":\"test-host-token\",\"host_id\":\"installer-host\",\"scope\":\"host\"}"' \
+  '    ;;' \
   '  *) exit 1 ;;' \
   'esac' > "$FAKE_BIN/curl"
 chmod +x "$FAKE_BIN/curl"
@@ -133,6 +160,11 @@ printf '%s\n' \
   'case "${1:-}" in' \
   '  --version) printf "0.0.0\\n" ;;' \
   '  init|pair) exit 0 ;;' \
+  '  pair-host)' \
+  '    if [ "${2:-}" = "--help" ]; then printf "%s\\n" "--join-url"; exit 0; fi' \
+  '    [ "${2:-}" = "--name" ] && [ "${4:-}" = "--join-url" ] || exit 2' \
+  '    printf "drover://100.64.0.10:7099?v=1&code=FIRST-HOST\\n"' \
+  '    ;;' \
   '  control-store) [ "${2:-}" = "init" ] && [ "${3:-}" = "--help" ] && exit 0; exit 1 ;;' \
   '  *) exit 1 ;;' \
   'esac' > "$FAKE_BIN/drover-server"
@@ -150,6 +182,8 @@ printf '%s\n' \
   '[server]' \
   'preserved_setting = "keep"' \
   'metrics_http_port = 7080' > "$HOME_DIR/.drover/config.toml"
+printf '%s\n' 'hub-admin-token' > "$HOME_DIR/.drover/api_token"
+chmod 600 "$HOME_DIR/.drover/api_token"
 
 run_piped_install() {
   local home="$1" url="$2" bin="${3:-$FAKE_BIN}"
@@ -177,6 +211,15 @@ check_contains "health checks the configured endpoint" "$FIXTURE_CURL_LOG" \
 check_contains "fleet harness unit registers with the configured hub" \
   "$HOME_DIR/.config/systemd/user/drover-harnessd.service" \
   '--central-url http://100.64.0.10:7099'
+check_bound_relay_unit "$HOME_DIR/.config/systemd/user/drover-harnessd.service"
+check_contains "first local host unit reads a daemon-only credential file" \
+  "$HOME_DIR/.config/systemd/user/drover-harnessd.service" 'harnessd.env'
+check_contains "first local host credential is stored separately" \
+  "$HOME_DIR/.drover/harnessd.env" 'DROVER_API_TOKEN=test-host-token'
+check_status "first local host preserves the hub operator token" \
+  "$(/bin/cat "$HOME_DIR/.drover/api_token")" "hub-admin-token"
+SOURCED_TOKEN="$(set -a; . "$HOME_DIR/.drover/harnessd.env"; printf '%s' "$DROVER_API_TOKEN")"
+check_status "first local host environment sources the paired credential" "$SOURCED_TOKEN" test-host-token
 
 check_invalid_port() {
   local port="$1" label="$2"

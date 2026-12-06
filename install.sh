@@ -321,6 +321,11 @@ PY
   "$runtime_server" control-store init --help >/dev/null 2>&1
 }
 
+runtime_supports_first_host_enrollment() {
+  local runtime_server="$1"
+  "$runtime_server" pair-host --help 2>&1 | grep -F -q -- '--join-url'
+}
+
 # Resolve and exercise a release without touching ~/.drover. This is separate
 # from --dry-run deliberately: plain dry-runs remain useful offline previews,
 # while this explicit mode downloads the selected artifacts and creates a
@@ -369,6 +374,8 @@ verify_release_candidate() (
     || fail "release v${version} failed its candidate runtime check"
   runtime_supports_postgres_default "$runtime/bin/python" "$runtime/bin/drover-server" \
     || fail "release v${version} predates PostgreSQL-default setup; choose a current release"
+  runtime_supports_first_host_enrollment "$runtime/bin/drover-server" \
+    || fail "release v${version} predates first-local-host enrollment; choose a current release"
   success "release v${version} satisfies the PostgreSQL-default installer contract"
 )
 
@@ -463,6 +470,10 @@ install_runtime() {
   if ! runtime_supports_postgres_default "$staging/bin/python" "$staging/bin/drover-server"; then
     rm -rf "$staging"
     fail "release v${version} predates PostgreSQL-default setup; choose a current release"
+  fi
+  if ! runtime_supports_first_host_enrollment "$staging/bin/drover-server"; then
+    rm -rf "$staging"
+    fail "release v${version} predates first-local-host enrollment; choose a current release"
   fi
 
   # The active target might name the requested version. Preserve it until the
@@ -675,13 +686,16 @@ fleet_harness_args() {
 }
 
 # --- units -------------------------------------------------------------------
-# install_units <mode> <central-url> [extra harnessd args]
+# install_units <mode> <central-url> [extra harnessd args] [server env] [harness env] [host id]
 #   mode "fleet" installs the hub and a local harnessd.
 #   mode "join"  installs harnessd only: a joining machine must not start a
 #                second hub, which would give the fleet two control planes.
+#   mode "server" updates an existing colocated hub without replacing its
+#                 separately enrolled harness unit.
 install_units() {
   local mode="$1" central_url="$2" extra="${3:-}" server_env_file="${4:-}"
-  local host_id; host_id="${5:-$(hostname -s 2>/dev/null || echo drover-host)}"
+  local harness_env_file="${5:-}"
+  local host_id; host_id="${6:-$(hostname -s 2>/dev/null || echo drover-host)}"
   local host_kind
   case "$OS" in
     darwin) host_kind="macos" ;;
@@ -690,7 +704,7 @@ install_units() {
   esac
   local bin="$DROVER_HOME/runtime/current/bin"
   "$bin/python" - "$OS" "$HOME" "$DROVER_HOME" "$host_id" "$host_kind" "$mode" \
-    "$central_url" "$extra" "$server_env_file" <<'PY'
+    "$central_url" "$extra" "$server_env_file" "$harness_env_file" <<'PY'
 import sys
 from pathlib import Path
 from drover.server.service_units import render_launchd, render_systemd, runtime_bin, write_launchd
@@ -698,7 +712,7 @@ from drover.server.service_units import render_launchd, render_systemd, runtime_
 os_name = sys.argv[1]
 home = Path(sys.argv[2])
 drover_home = Path(sys.argv[3])
-host_id, host_kind, mode, central_url, extra, server_env_file = sys.argv[4:]
+host_id, host_kind, mode, central_url, extra, server_env_file, harness_env_file = sys.argv[4:]
 
 bin_dir = runtime_bin(drover_home)
 path_entries = [
@@ -713,8 +727,17 @@ path_entries = [
 harnessd_args = ["--host-id", host_id, "--kind", host_kind, "--central-url", central_url]
 harnessd_args += [part for part in extra.split() if part]
 
-jobs = [("harnessd", str(bin_dir / "drover-harnessd"), harnessd_args, None)]
-if mode == "fleet":
+jobs = []
+if mode != "server":
+    jobs.append(
+        (
+            "harnessd",
+            str(bin_dir / "drover-harnessd"),
+            harnessd_args,
+            Path(harness_env_file) if harness_env_file else None,
+        )
+    )
+if mode in {"fleet", "server"}:
     jobs.insert(
         0,
         (
@@ -760,6 +783,38 @@ else:
 PY
 
   success "service definitions installed"
+}
+
+write_harnessd_credential() {
+  # A colocated hub's api_token is its operator credential.  A host credential
+  # must never replace it: harnessd already supports DROVER_API_TOKEN, and the
+  # service-unit renderer keeps that private environment out of the unit.
+  local host_credential="$1" env_file="$DROVER_HOME/harnessd.env"
+  printf '%s' "$host_credential" | "$DROVER_HOME/runtime/current/bin/python" -c '
+import os
+import shlex
+import sys
+import tempfile
+
+path = sys.argv[1]
+token = sys.stdin.read().strip()
+if not token:
+    raise SystemExit("empty host credential")
+directory = os.path.dirname(path)
+fd, staging = tempfile.mkstemp(prefix=".harnessd.", dir=directory, text=True)
+try:
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        stream.write("DROVER_API_TOKEN=" + shlex.quote(token) + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(staging, path)
+finally:
+    try:
+        os.unlink(staging)
+    except FileNotFoundError:
+        pass
+' "$env_file" || fail "could not store the local harness credential"
 }
 
 # Start units after their definitions have been installed. A new fleet starts
@@ -841,10 +896,12 @@ link_cli() {
 
 # --- join --------------------------------------------------------------------
 # Probe first, redeem second. The probe deliberately does not burn the code,
-# so a machine that turns out to be unreachable can be retried without asking
-# the hub for a fresh one.
+# so it remains useful connectivity diagnostics without asking the hub for a
+# fresh code. Bound credentials always use the authenticated relay, including
+# when this probe succeeds.
 join_fleet() {
-  local host_id local_addr probe_body reachable listen_args paired token
+  local host_id local_addr probe_body reachable listen_args paired host_token paired_scope
+  local expected_host_id="${DROVER_EXPECTED_PAIRED_HOST_ID:-}"
   host_id="$(hostname -s 2>/dev/null || echo drover-host)"
   read -r _kind local_addr <<EOF
 $(detect_address)
@@ -881,12 +938,11 @@ EOF
   esac
 
   if [ "$reachable" -eq 1 ]; then
-    success "hub can reach this machine; registering as a direct host"
-    listen_args="--listen 0.0.0.0:7081 $(harness_url_args "$_kind" "${local_addr}:7081")"
+    success "hub can reach this machine; bound hosts still use the authenticated relay"
   else
-    success "hub cannot reach this machine; registering as a relay host"
-    listen_args="--relay"
+    success "hub cannot reach this machine; enrolling through the authenticated relay"
   fi
+  listen_args="--relay"
 
   info "redeeming the pairing code..."
   paired="$(curl -fsS --max-time 15 -X POST \
@@ -900,17 +956,39 @@ EOF
     | "$DROVER_HOME/runtime/current/bin/python" -c \
       'import json,sys; print(json.load(sys.stdin)["token"])' 2>/dev/null || echo '')"
   [ -n "$host_token" ] || fail "the hub's pairing response was not understood"
-
-  ( umask 077; printf "%s\n" "$host_token" > "$DROVER_HOME/api_token" )
-  success "host credential stored"
-
   host_id="$(printf '%s' "$paired" | "$DROVER_HOME/runtime/current/bin/python" -c \
     'import json,sys; print(json.load(sys.stdin)["host_id"])')"
   [ -n "$host_id" ] && [ "$host_id" != "None" ] || fail "hub must issue a bound host credential"
+  paired_scope="$(printf '%s' "$paired" | "$DROVER_HOME/runtime/current/bin/python" -c \
+    'import json,sys; print(json.load(sys.stdin)["scope"])' 2>/dev/null || echo '')"
+  [ "$paired_scope" = host ] || fail "the hub did not issue a host credential"
+  if [ -n "$expected_host_id" ] && [ "$host_id" != "$expected_host_id" ]; then
+    fail "the hub returned a credential for a different automatic local host; refusing to replace daemon credentials"
+  fi
+  write_harnessd_credential "$host_token"
+  success "host credential stored for harnessd"
   # Rewrite the harnessd unit with the identity issued by the hub.
-  install_units join "http://${HUB_ADDRESS}" "$listen_args" "" "$host_id"
+  install_units join "http://${HUB_ADDRESS}" "$listen_args" "" \
+    "$DROVER_HOME/harnessd.env" "$host_id"
   start_units harnessd
   success "joined $HUB_ADDRESS as $host_id"
+}
+
+enroll_first_local_host() {
+  local local_host join_url
+  local_host="$(hostname -s 2>/dev/null || echo drover-host)"
+  if [ -f "$DROVER_HOME/harnessd.env" ]; then
+    info "local harness already has a separate host credential; preserving it"
+    start_units harnessd
+    return
+  fi
+  info "enrolling this computer as the first bound harness host..."
+  join_url="$("$DROVER_HOME/runtime/current/bin/drover-server" pair-host \
+    --name "$local_host" --join-url)" \
+    || fail "could not mint the local host pairing code; the hub operator credential must be available"
+  [ -n "$join_url" ] || fail "the hub did not return a local host pairing URL"
+  parse_join_url "$join_url"
+  DROVER_EXPECTED_PAIRED_HOST_ID="$local_host" join_fleet
 }
 
 if [ "$VERIFY_RELEASE" -eq 1 ]; then
@@ -986,14 +1064,18 @@ EOF
   if [ "$control_store_backend" = "postgres" ]; then
     if [ "$fresh_central_config" -eq 1 ]; then initialize_control_store; else verify_control_store_ready; fi
   fi
-  install_units fleet "http://${ADDRESS}" "$FLEET_HARNESS_ARGS" "$CONTROL_STORE_ENV_FILE"
+  if [ -f "$DROVER_HOME/harnessd.env" ]; then
+    install_units server "http://${ADDRESS}" "" "$CONTROL_STORE_ENV_FILE"
+  else
+    install_units fleet "http://${ADDRESS}" "$FLEET_HARNESS_ARGS" "$CONTROL_STORE_ENV_FILE"
+  fi
   if [ "$NO_START" -eq 1 ]; then
     info "automation mode: service definitions were written but services were not started; hub readiness and pairing were not checked"
   else
     start_units server
     if wait_for_health "$ADDRESS"; then
       success "drover-server is up"
-      start_units harnessd
+      enroll_first_local_host
     else
       fail "drover-server did not answer /healthz at http://${ADDRESS}; harnessd was not started. Check the server logs and rerun after the hub is healthy"
     fi

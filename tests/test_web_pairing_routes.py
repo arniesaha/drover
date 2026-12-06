@@ -25,6 +25,9 @@ class _Collector:
     def render_harness_json(self, **kwargs):
         return "{}\n"
 
+    def register_harness_host(self, payload):
+        return 201, json.dumps({"host": payload}) + "\n"
+
 
 @pytest.fixture()
 def server(tmp_path):
@@ -125,6 +128,47 @@ def test_host_code_mints_a_host_credential(server):
     assert paired["scope"] == "host"
     assert paired["host_id"] == "build-mac"
     assert store.list_all()[0].host_id == "build-mac"
+
+
+def test_paired_first_host_credential_registers_its_bound_relay_identity(server):
+    base, _, _ = server
+    _, minted = _call(
+        base,
+        "POST",
+        "/auth/pair-codes",
+        {"scope": "host", "label": "local", "host_id": "local"},
+        token="cluster-token",
+    )
+    status, paired = _call(base, "POST", "/auth/pair", {"code": minted["code"]})
+    assert status == 201
+
+    status, registered = _call(
+        base,
+        "POST",
+        "/harness/hosts",
+        {
+            "host_id": "local",
+            "display_name": "Local Mac",
+            "kind": "macos",
+            "connection_kind": "relay",
+            "capabilities": {},
+        },
+        token=paired["token"],
+    )
+
+    assert status == 201
+    assert registered["host"]["host_id"] == "local"
+    assert registered["host"]["connection_kind"] == "relay"
+
+    status, refused = _call(
+        base,
+        "POST",
+        "/harness/hosts",
+        {"host_id": "other-host", "capabilities": {}},
+        token=paired["token"],
+    )
+    assert status == 403
+    assert refused["error"] == "host credential identity mismatch"
 
 
 def test_a_device_code_cannot_be_upgraded_by_the_request_body(server):

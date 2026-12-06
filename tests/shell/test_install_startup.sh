@@ -84,6 +84,29 @@ check_event_count() {
   fi
 }
 
+check_bound_relay_unit() {
+  local label="$1" unit="$2" os="$3" host_id="$4"
+  if "$PYTHON" - "$unit" "$os" "$host_id" <<'PY'
+import plistlib
+import shlex
+import sys
+unit, os_name, host_id = sys.argv[1:]
+if os_name == "darwin":
+    args = plistlib.loads(open(unit, "rb").read())["ProgramArguments"]
+    start = next(index for index, arg in enumerate(args) if arg.endswith("/drover-harnessd"))
+    args = args[start:]
+else:
+    line = next(line for line in open(unit) if line.startswith("ExecStart="))
+    args = shlex.split(line.removeprefix("ExecStart=").strip())
+assert args[args.index("--host-id") + 1] == host_id
+assert args.count("--host-id") == 1
+assert "--relay" in args
+assert args.count("--relay") == 1
+assert "--listen" not in args
+PY
+  then pass "$label"; else fail "$label"; fi
+}
+
 REMOTE="$WORK/remote"
 FAKE_BIN="$REMOTE/bin"
 FAKE_SERVER="$FAKE_BIN/drover-server"
@@ -122,10 +145,12 @@ chmod +x "$RUNTIME_PYTHON"
 printf '%s\n' \
   '#!/usr/bin/env bash' \
   'set -eu' \
-  'url=""; output=""' \
+  'url=""; output=""; body=""' \
   'while [ "$#" -gt 0 ]; do' \
   '  case "$1" in' \
   '    -o) output="$2"; shift 2 ;;' \
+  '    -d) body="$2"; shift 2 ;;' \
+  '    -H) shift 2 ;;' \
   '    --max-time) shift 2 ;;' \
   '    -f*|-s*) shift ;;' \
   '    *) url="$1"; shift ;;' \
@@ -158,8 +183,16 @@ printf '%s\n' \
   '    fi' \
   '    exit 22' \
   '    ;;' \
-  '  */harness/probe) printf "{\"reachable\":false}" ;;' \
-  '  */auth/pair) printf "{\"token\":\"test-token\",\"host_id\":\"enrolled-host\"}" ;;' \
+  '  */harness/probe)' \
+  '    if [ "${FIXTURE_PROBE_REACHABLE:-false}" = true ]; then printf "{\"reachable\":true}"; else printf "{\"reachable\":false}"; fi' \
+  '    ;;' \
+  '  */auth/pair)' \
+  '    case "$body" in' \
+  '      *FIRST-HOST*) host_id=installer-host ;;' \
+  '      *) host_id=enrolled-host ;;' \
+  '    esac' \
+  '    printf "{\"token\":\"test-token\",\"host_id\":\"%s\",\"scope\":\"host\"}" "$host_id"' \
+  '    ;;' \
   '  *) exit 1 ;;' \
   'esac' > "$FAKE_BIN/curl"
 chmod +x "$FAKE_BIN/curl"
@@ -209,6 +242,14 @@ printf '%s\n' \
   '    esac' \
   '    ;;' \
   '  pair) printf "pair\\n" >> "$FIXTURE_EVENT_LOG" ;;' \
+  '  pair-host)' \
+  '    if [ "${2:-}" = "--help" ]; then' \
+  '      [ "${FIXTURE_FIRST_HOST_ENROLLMENT_UNSUPPORTED:-}" = 1 ] || printf "%s\\n" "--join-url"' \
+  '      exit 0' \
+  '    fi' \
+  '    [ "${2:-}" = "--name" ] && [ "${4:-}" = "--join-url" ] || exit 2' \
+  '    printf "drover://100.64.0.10:7099?v=1&code=FIRST-HOST\\n"' \
+  '    ;;' \
   '  *) exit 1 ;;' \
   'esac' > "$FAKE_SERVER"
 chmod +x "$FAKE_SERVER"
@@ -217,7 +258,7 @@ printf '%s\n' \
   '#!/usr/bin/env bash' \
   'printf "systemctl %s\\n" "$*" >> "$FIXTURE_EVENT_LOG"' \
   'case "$*" in' \
-  '  *"enable --now drover-server.service"*) printf "server-start\\n" >> "$FIXTURE_EVENT_LOG" ;;' \
+  '  *"enable --now drover-server.service"*) printf "server-start\\n" >> "$FIXTURE_EVENT_LOG"; printf "hub-admin-token\\n" > "$HOME/.drover/api_token"; chmod 600 "$HOME/.drover/api_token" ;;' \
   '  *"enable --now drover-harnessd.service"*) printf "harness-start\\n" >> "$FIXTURE_EVENT_LOG" ;;' \
   'esac' > "$FAKE_BIN/systemctl"
 chmod +x "$FAKE_BIN/systemctl"
@@ -226,7 +267,7 @@ printf '%s\n' \
   '#!/usr/bin/env bash' \
   'if [ "${1:-}" = "load" ]; then' \
   '  case "$*" in' \
-  '    *"com.drover.server.plist"*) printf "server-start\\n" >> "$FIXTURE_EVENT_LOG" ;;' \
+  '    *"com.drover.server.plist"*) printf "server-start\\n" >> "$FIXTURE_EVENT_LOG"; printf "hub-admin-token\\n" > "$HOME/.drover/api_token"; chmod 600 "$HOME/.drover/api_token" ;;' \
   '    *"com.drover.harnessd.plist"*) printf "harness-start\\n" >> "$FIXTURE_EVENT_LOG" ;;' \
   '  esac' \
   'fi' > "$FAKE_BIN/launchctl"
@@ -278,9 +319,14 @@ run_existing_fleet_without_dsn() {
 }
 
 run_join() {
+  local reachable=false
+  if [ "${1:-}" = --reachable ]; then
+    reachable=true
+    shift
+  fi
   HOME="$HOME_DIR" PATH="$FAKE_BIN:$PATH" \
     PYTHONPATH="$REPO/src" DROVER_OS=linux DROVER_TAILSCALE_CANDIDATES="$CASE_DIR/no-tailscale" \
-    USER=installer FIXTURE_HEALTH_MODE=fail \
+    USER=installer FIXTURE_HEALTH_MODE=fail FIXTURE_PROBE_REACHABLE="$reachable" \
     run_installer --version 0.0.0 --join 'drover://100.64.0.10:7099?v=1&code=JOIN-CODE' "$@"
 }
 
@@ -324,10 +370,13 @@ run_order_case() {
   fi
   check_contains "$label harness uses the configured hub URL" "$unit" \
     'http://100.64.0.10:7099'
-  check_contains "$label harness advertises its reachable URL" "$unit" \
-    '--local-url'
-  check_contains "$label harness listens on a reachable interface" "$unit" \
-    '--listen'
+  check_contains "$label harness uses the bound host identity" "$unit" \
+    '--host-id'
+  check_contains "$label harness uses the authenticated relay" "$unit" \
+    '--relay'
+  check_contains "$label harness reads its credential from a private service environment" "$unit" \
+    'harnessd.env'
+  check_bound_relay_unit "$label harness has exact bound relay arguments" "$unit" "$os" installer-host
   check_contains "$label harness records the install user's bin path" "$unit" \
     '.local/bin'
   if [ "$os" = darwin ]; then
@@ -349,12 +398,35 @@ run_order_case() {
     'postgresql://fixture-control'
   check_absent "$label unit does not contain the PostgreSQL DSN" "$server_unit" \
     'postgresql://fixture-control'
+  check_contains "$label stores the paired host credential separately" \
+    "$HOME_DIR/.drover/harnessd.env" 'DROVER_API_TOKEN=test-token'
+  check_status "$label leaves the hub operator token untouched" \
+    "$(/bin/cat "$HOME_DIR/.drover/api_token")" "hub-admin-token"
+  check_absent "$label unit does not embed the paired credential" "$unit" 'test-token'
+  SOURCED_TOKEN="$(set -a; . "$HOME_DIR/.drover/harnessd.env"; printf '%s' "$DROVER_API_TOKEN")"
+  check_status "$label sourced daemon credential equals the paired token" "$SOURCED_TOKEN" test-token
+  if "$PYTHON" - "$HOME_DIR/.drover/harnessd.env" <<'PY'
+import sys
+
+assert open(sys.argv[1], "rb").read() == b"DROVER_API_TOKEN=test-token\n"
+PY
+  then
+    pass "$label daemon credential file has one exact newline-terminated assignment"
+  else
+    fail "$label daemon credential file has one exact newline-terminated assignment"
+  fi
+  MODE="$("$PYTHON" -c 'import os, stat, sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$HOME_DIR/.drover/harnessd.env")"
+  check_status "$label daemon credential environment is owner-only" "$MODE" "0o600"
+  INITIAL_HARNESS_ENV="$(/bin/cat "$HOME_DIR/.drover/harnessd.env")"
   output="$(run_new_fleet "$os" ready '100.64.0.10:7099')"
   result=$?
   check_status "$label existing PostgreSQL install validates before restart" "$result" "0"
   check_contains "$label checks existing PostgreSQL readiness" "$EVENT_LOG" 'control-status'
   check_event_count "$label does not reinitialize an existing PostgreSQL store" "$EVENT_LOG" \
     'control-init' 1
+  check_bound_relay_unit "$label rerun preserves exact bound relay arguments" "$unit" "$os" installer-host
+  check_status "$label rerun preserves the daemon credential environment" \
+    "$(/bin/cat "$HOME_DIR/.drover/harnessd.env")" "$INITIAL_HARNESS_ENV"
 }
 
 run_failure_case() {
@@ -519,6 +591,21 @@ check_status "incompatible join runtime keeps current target" \
 check_status "incompatible join runtime keeps host unit" \
   "$(/bin/cat "$HOME_DIR/.config/systemd/user/drover-harnessd.service")" "$PREVIOUS_JOIN_UNIT"
 
+new_case incompatible-first-host-enrollment
+mkdir -p "$HOME_DIR/.drover/runtime/previous"
+ln -s previous "$HOME_DIR/.drover/runtime/current"
+export FIXTURE_FIRST_HOST_ENROLLMENT_UNSUPPORTED=1
+OUT="$(run_new_fleet linux ready '100.64.0.10:7099')"
+RESULT=$?
+unset FIXTURE_FIRST_HOST_ENROLLMENT_UNSUPPORTED
+check_status "older runtime without first-host enrollment rejects before activation" "$RESULT" "1"
+check_contains "older runtime rejection names first-local-host enrollment" <(printf '%s' "$OUT") \
+  'predates first-local-host enrollment'
+check_status "older runtime keeps current target before first-host rejection" \
+  "$(readlink "$HOME_DIR/.drover/runtime/current")" "previous"
+check_status "older runtime rejection writes no config" \
+  "$( [ -e "$HOME_DIR/.drover/config.toml" ] && echo present || echo absent )" "absent"
+
 new_case control-init-failure
 export FIXTURE_CONTROL_INIT_MODE=fail
 OUT="$(run_new_fleet linux ready '100.64.0.10:7099')"
@@ -558,10 +645,8 @@ OUT="$(HOME="$HOME_DIR" PATH="$FAKE_BIN:$PATH" \
   run_checkout_installer --version 0.0.0 --no-start)"
 RESULT=$?
 check_status "tailscale install succeeds" "$RESULT" "0"
-check_contains "tailscale harness advertises tailscale URL" \
+check_contains "tailscale no-start harness advertises its reachable URL" \
   "$HOME_DIR/.config/systemd/user/drover-harnessd.service" '--tailscale-url http://100.80.1.2:7081'
-check_contains "tailscale harness listens on a reachable interface" \
-  "$HOME_DIR/.config/systemd/user/drover-harnessd.service" '--listen 0.0.0.0:7081'
 
 new_case no-start
 OUT="$(run_new_fleet linux fail '100.64.0.10:7099' --no-start)"
@@ -581,7 +666,7 @@ check_event_absent "no-start does not check hub readiness" "$EVENT_LOG" 'health 
 check_event_absent "no-start does not print pairing" "$EVENT_LOG" 'pair'
 
 new_case join
-OUT="$(run_join)"
+OUT="$(run_join --reachable)"
 RESULT=$?
 check_status "join install succeeds without a hub health gate" "$RESULT" "0"
 check_event_absent "join does not start a local hub" "$EVENT_LOG" 'server-start'
@@ -589,12 +674,20 @@ check_event_absent "join does not probe the hub health endpoint" "$EVENT_LOG" 'h
 check_contains "join starts only its harness" "$EVENT_LOG" 'harness-start'
 check_contains "join writes a harness service unit" "$HOME_DIR/.config/systemd/user/drover-harnessd.service" \
   'Drover harnessd'
-check_contains "join uses the host identity bound by the hub" "$HOME_DIR/.config/systemd/user/drover-harnessd.service" \
-  '--host-id enrolled-host'
+check_contains "join unit declares a host identity" "$HOME_DIR/.config/systemd/user/drover-harnessd.service" \
+  '--host-id'
+check_contains "join unit uses the operator-selected identity bound by the hub" "$HOME_DIR/.config/systemd/user/drover-harnessd.service" \
+  'enrolled-host'
 check_contains "join keeps the hub URL as central-url" "$HOME_DIR/.config/systemd/user/drover-harnessd.service" \
   '--central-url http://100.64.0.10:7099'
-check_contains "join stores the paired credential in the token file only" "$HOME_DIR/.drover/api_token" \
+check_bound_relay_unit "join unit has exact bound relay arguments" \
+  "$HOME_DIR/.config/systemd/user/drover-harnessd.service" linux enrolled-host
+check_contains "reachable join reports that bound hosts still relay" <(printf '%s' "$OUT") \
+  'bound hosts still use the authenticated relay'
+check_contains "join stores the paired credential in the daemon-only environment" "$HOME_DIR/.drover/harnessd.env" \
   'test-token'
+check_status "join does not create a hub token file" \
+  "$( [ -e "$HOME_DIR/.drover/api_token" ] && echo present || echo absent )" "absent"
 check_absent "join unit does not embed the paired credential" "$HOME_DIR/.config/systemd/user/drover-harnessd.service" \
   'test-token'
 

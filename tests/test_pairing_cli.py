@@ -277,6 +277,25 @@ def test_pair_host_prints_a_pasteable_command(monkeypatch):
     assert "15 min" in result.output
 
 
+def test_pair_host_join_url_is_machine_readable_for_local_enrollment(monkeypatch):
+    import drover.server.__main__ as server_main
+
+    monkeypatch.setattr(
+        server_main,
+        "_local_api_request",
+        lambda cfg, method, path, payload=None: {
+            "code": "H3TW-9KQ2",
+            "expires_in_seconds": 900,
+            "fleet_name": "home-fleet",
+        },
+    )
+
+    result = CliRunner().invoke(main, ["pair-host", "--name", "local", "--join-url"])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == "drover://127.0.0.1:7080?v=1&code=H3TW-9KQ2&n=home-fleet\n"
+
+
 def test_pair_host_sends_the_host_scope(monkeypatch):
     import drover.server.__main__ as server_main
 

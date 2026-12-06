@@ -42,7 +42,7 @@ The installer does these steps:
 3. Starts the hub and a local host daemon as user services.
 4. Prints a QR code to pair your phone.
 
-This guide uses the latest public installer release, v0.6.57 (published November 9). The v0.6.58 changes dated December 2 in the main changelog are not a public release, so this guide does not assume main-only setup such as Compose.
+This guide uses the [latest published installer release](https://github.com/arniesaha/drover/releases/latest). Do not assume that unreleased changes on `main` are available to an installed machine.
 
 The installer stores the database connection string in `~/.drover/server.env` with mode `0600`. It does not install a container runtime.
 
@@ -165,20 +165,18 @@ Enroll only machines that you control. See [Known limits](/docs/security-privacy
    uv run drover-server run
    ```
 
-2. In a second terminal, start a host daemon:
+2. In a second terminal, enroll the local host before starting its daemon:
 
    ```bash
-   uv run drover-harnessd \
-     --host-id local \
-     --display-name "Local Mac" \
-     --kind macos \
-     --listen 127.0.0.1:7081 \
-     --local-url http://127.0.0.1:7081 \
-     --central-url http://127.0.0.1:7080
+   HOST_JOIN_URL="$(uv run drover-server pair-host --name local --join-url)"
+   curl -fsSL https://raw.githubusercontent.com/arniesaha/drover/main/install.sh \
+     | bash -s -- --join "$HOST_JOIN_URL"
    ```
 
-For a bound host, add `--relay`. The hub never sends its legacy bearer to a
-bound daemon's inbound listener; all host calls use the authenticated relay.
+The join installer writes a daemon-only credential file and starts the bound
+`local` host with `--relay`. It never replaces `~/.drover/api_token`, which is
+the hub's operator credential. Bound hosts use the authenticated relay even
+when the hub can reach their LAN address.
 
 Set `DROVER_CONTROL_DSN` each time you start the hub from source. On first start, the hub creates `~/.drover/api_token` with mode `0600`.
 

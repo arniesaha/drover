@@ -437,4 +437,28 @@ jobs:
           'import json, sys; json.load(open(sys.argv[1], encoding="utf-8"))["hosts"]' \
           "$RUNNER_TEMP/drover-hosts.json" \
           || { echo "paired control-access stage failed" >&2; exit 1; }
-        unset PAIR_OUTPUT PAIR_CODE DEVICE_TOKEN
+
+        HOST_JOIN_URL="$("$BIN/drover-server" pair-host --name release-local --join-url)" \
+          || { echo "host pairing stage failed" >&2; exit 1; }
+        HOST_CODE="$(printf '%s\n' "$HOST_JOIN_URL" \
+          | sed -n 's/.*[?&]code=\([^&[:space:]]*\).*/\1/p' | head -1)"
+        [ -n "$HOST_CODE" ] || { echo "host pairing stage failed" >&2; exit 1; }
+        curl -fsS --max-time 10 -X POST -H 'Content-Type: application/json' \
+          -d "{\"code\":\"$HOST_CODE\",\"device_name\":\"release-local\"}" \
+          "http://$HOST:$PORT/auth/pair" > "$RUNNER_TEMP/drover-host-pair.json" \
+          2> "$RUNNER_TEMP/drover-host-pair.log" \
+          || { echo "host pairing redemption stage failed" >&2; exit 1; }
+        HOST_TOKEN="$("$BIN/python" -c \
+          'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["token"])' \
+          "$RUNNER_TEMP/drover-host-pair.json")"
+        curl -fsS --max-time 10 -X POST -H "Authorization: Bearer $HOST_TOKEN" \
+          -H 'Content-Type: application/json' \
+          -d '{"host_id":"release-local","display_name":"Release local","kind":"linux","connection_kind":"relay","capabilities":{}}' \
+          "http://$HOST:$PORT/harness/hosts" > "$RUNNER_TEMP/drover-host-registration.json" \
+          2> "$RUNNER_TEMP/drover-host-registration.log" \
+          || { echo "bound host registration stage failed" >&2; exit 1; }
+        "$BIN/python" -c \
+          'import json, sys; body=json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(0 if body["host"]["host_id"] == "release-local" else 1)' \
+          "$RUNNER_TEMP/drover-host-registration.json" \
+          || { echo "bound host registration stage failed" >&2; exit 1; }
+        unset PAIR_OUTPUT PAIR_CODE DEVICE_TOKEN HOST_JOIN_URL HOST_CODE HOST_TOKEN
