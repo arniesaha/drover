@@ -11,6 +11,14 @@ on:
         description: Approved CFBundleVersion
         required: true
         type: string
+      purpose:
+        description: "Export purpose: internal-testflight (default) or app-store; export does not submit or release"
+        required: false
+        default: internal-testflight
+        type: choice
+        options:
+        - internal-testflight
+        - app-store
       internal_group:
         description: Internal TestFlight group (blank uses repository variable or Drover Internal)
         required: false
@@ -42,6 +50,7 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       CANDIDATE_VERSION: ${{ inputs.version }}
       CANDIDATE_BUILD: ${{ inputs.build }}
+      EXPORT_PURPOSE: ${{ inputs.purpose || 'internal-testflight' }}
       TESTFLIGHT_INTERNAL_GROUP: ${{ inputs.internal_group || vars.DROVER_TESTFLIGHT_INTERNAL_GROUP || 'Drover Internal' }}
     steps:
     - uses: actions/checkout@v4
@@ -113,6 +122,7 @@ jobs:
           --archive "$RUNNER_TEMP/drover-ios-candidate/Drover.xcarchive" \
           --output "$RUNNER_TEMP/drover-ios-export" \
           --export-options "$RUNNER_TEMP/drover-distribution-signing/ExportOptions.plist" \
+          --purpose "$EXPORT_PURPOSE" \
           --version "$CANDIDATE_VERSION" --build "$CANDIDATE_BUILD"
     - name: Verify the exported widget signing evidence
       run: |

@@ -103,6 +103,7 @@ jobs:
           --archive "$RUNNER_TEMP/drover-validation-candidate/Drover.xcarchive" \
           --output "$RUNNER_TEMP/drover-validation-export" \
           --export-options "$RUNNER_TEMP/drover-validation-signing/ExportOptions.plist" \
+          --purpose internal-testflight \
           --version "$CANDIDATE_VERSION" --build "$CANDIDATE_BUILD"
         scripts/ios/verify_widget_ipa.sh \
           --ipa "$RUNNER_TEMP/drover-validation-export/Drover.ipa" \

@@ -229,6 +229,7 @@ scripts/ios/export_ipa.sh \
   --archive "$DROVER_IOS_OUTPUT/Drover.xcarchive" \
   --output "$DROVER_IOS_EXPORT_OUTPUT" \
   --export-options "$DROVER_IOS_SIGNING_TEMP/ExportOptions.plist" \
+  --purpose internal-testflight \
   --version "$DROVER_APP_VERSION" --build "$DROVER_APP_BUILD"
 ```
 
@@ -241,15 +242,30 @@ the profile team and application identifier against the signed app. Keep the
 generated plist inside that signing directory until signing cleanup removes it.
 
 Export options require `method=app-store-connect`, `destination=export`,
-`signingStyle=manual`, `testFlightInternalTestingOnly=true`, and
-`manageAppVersionAndBuildNumber=false`. Xcode 26.6 documents these options in
-`xcodebuild -help`. Export cannot implicitly upload, enable external distribution,
-or change the candidate build number. Exactly one IPA and one Payload application
-must be present, and signed-artifact verification must succeed before the output
-directory is created. The retained files are `Drover.ipa` and
-`export-record.json`. That record contains only `version`, `build`,
-`bundle_identifier` and `ipa_sha256`. Raw Xcode diagnostics,
-export sidecars, and the unpacked app remain temporary and are discarded.
+`signingStyle=manual`, and `manageAppVersionAndBuildNumber=false`. The explicit
+`--purpose internal-testflight` default requires
+`testFlightInternalTestingOnly=true`; `--purpose app-store` requires it to be
+`false`. A supplied plist must already match the requested purpose: the wrapper
+never rewrites a reviewed plist to widen its scope. Xcode 26.6 documents these
+options in `xcodebuild -help`.
+
+`--purpose app-store` only creates a public-eligible export configuration. It
+does not upload, submit, release, or make a build selectable in App Store
+Connect; that IPA may still be tested by internal testers after an authorized
+upload. In particular, existing internal-only Apple 1.0 build 34 remains
+preserved and cannot become selectable through an export option or metadata
+edit. The historical upload run `47620337928` retained only metadata, not an
+exact build-34 archive. An App Store-purpose candidate needs a fresh
+absent-candidate inventory result and separate authorized Apple distribution
+action.
+
+Export cannot implicitly change the candidate build number. Exactly one IPA and
+one Payload application must be present, and signed-artifact verification must
+succeed before the output directory is created. The retained files are
+`Drover.ipa` and `export-record.json`. That record contains only `version`,
+`build`, `bundle_identifier`, `ipa_sha256`, `purpose`, and the selected
+internal-only flag. Raw Xcode diagnostics, export sidecars, and the unpacked app
+remain temporary and are discarded.
 
 After the release owner has authorized upload and supplied the temporary
 App Store Connect key directory:

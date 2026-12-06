@@ -29,6 +29,10 @@ from verify_archive import (
 
 WIDGET_BUNDLE_IDENTIFIER = "com.arnab.drover.widget"
 WIDGET_APP_GROUP = "group.com.arnab.drover"
+EXPORT_PURPOSES = {
+    "internal-testflight": True,
+    "app-store": False,
+}
 
 
 class Rejected(ValueError):
@@ -124,7 +128,8 @@ def profile_reference(bundle, bundle_identifier, scratch, *, app_group=None):
     return team, profile_id, authority
 
 
-def export_options(path, archive, identity, scratch):
+def export_options(path, archive, identity, scratch, *, purpose):
+    internal_only = EXPORT_PURPOSES[purpose]
     private(path.parent, directory=True)
     if path.exists() or path.is_symlink():
         private(path)
@@ -155,7 +160,7 @@ def export_options(path, archive, identity, scratch):
                 WIDGET_BUNDLE_IDENTIFIER: widget_profile_id,
             },
             "manageAppVersionAndBuildNumber": False,
-            "testFlightInternalTestingOnly": True,
+            "testFlightInternalTestingOnly": internal_only,
         }
         with path.open("xb") as output:
             plistlib.dump(options, output)
@@ -164,9 +169,9 @@ def export_options(path, archive, identity, scratch):
         and options.get("method") == "app-store-connect"
         and options.get("destination") == "export"
         and options.get("signingStyle") == "manual"
-        and options.get("testFlightInternalTestingOnly") is True
+        and options.get("testFlightInternalTestingOnly") is internal_only
         and options.get("manageAppVersionAndBuildNumber") is False,
-        "export options must select manual internal App Store Connect export with fixed version/build",
+        "export options do not match the requested purpose or fixed version/build",
     )
     team = options.get("teamID")
     certificate = options.get("signingCertificate")
@@ -199,14 +204,19 @@ def export_options(path, archive, identity, scratch):
 
 def main():
     parser = Parser(
-        description="Export and verify a TestFlight IPA. A missing export-options file is generated in its existing owner-only signing directory."
+        description="Export and verify a purpose-scoped App Store Connect IPA. A missing export-options file is generated in its existing owner-only signing directory."
     )
     parser.add_argument("--archive", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--export-options", type=Path, required=True)
+    parser.add_argument("--purpose", default="internal-testflight")
     parser.add_argument("--version", required=True)
     parser.add_argument("--build", required=True)
     args = parser.parse_args()
+    require(
+        args.purpose in EXPORT_PURPOSES,
+        "export purpose must be internal-testflight or app-store",
+    )
     require(
         VERSION_PATTERN.fullmatch(args.version)
         and VERSION_PATTERN.fullmatch(args.build),
@@ -234,7 +244,13 @@ def main():
     ) as temporary:
         scratch = Path(temporary)
         identity = verified(args.archive, args)
-        export_options(args.export_options, args.archive, identity, scratch)
+        export_options(
+            args.export_options,
+            args.archive,
+            identity,
+            scratch,
+            purpose=args.purpose,
+        )
         exported = scratch / "export"
         exported.mkdir()
         invoke(
@@ -289,6 +305,8 @@ def main():
             "build": identity.build,
             "bundle_identifier": identity.bundle_identifier,
             "ipa_sha256": digest,
+            "purpose": args.purpose,
+            "testflight_internal_testing_only": EXPORT_PURPOSES[args.purpose],
         }
         args.output.mkdir(mode=0o700)
         shutil.copyfile(ipas[0], args.output / "Drover.ipa")
