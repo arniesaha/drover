@@ -949,6 +949,10 @@ private struct IdleBannerArtwork: View {
         .aspectRatio(1, contentMode: .fit)
         .frame(maxWidth: 300, maxHeight: maximumHeight)
         .allowsHitTesting(false)
+        // The base art is hidden above, but the optional TimelineView is a
+        // sibling. Hide the compositor as one decorative unit so animated
+        // patches cannot become an accessibility element on older runtimes.
+        .accessibilityHidden(true)
         .onAppear {
             isVisible = true
             updatePlayback(motionEnabled)

@@ -671,7 +671,10 @@ final class AccessibilityJourneyUITests: XCTestCase {
         XCTAssertTrue(artwork.waitForExistence(timeout: timeout))
         XCTAssertFalse(
             artwork.isHittable,
-            "The empty-state hero is decorative and must not be an accessibility control."
+            """
+            The empty-state hero is decorative and must not be an accessibility control.
+            Accessibility hierarchy:\n\(app.debugDescription)
+            """
         )
         let before = XCTAttachment(screenshot: app.screenshot())
         before.name = "Idle banner actual Home before leaving"
