@@ -428,9 +428,8 @@ def _repo_summaries(
         ).fetchall()
         if row[0]
     ]
-    for task_id in task_ids:
-        for summary in repo.recent_summaries(task_id=task_id, limit=fetch):
-            found[summary.session_id] = summary
+    for summary in repo.recent_summaries(task_ids=task_ids, limit=fetch):
+        found[summary.session_id] = summary
     if branch is None:
         for summary in repo.recent_summaries(
             project_key=f"{owner}/{name}", limit=fetch
