@@ -3,11 +3,10 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import Icon from '../components/Icon.astro';
 import { LINKS } from '../site';
 
-type Status = 'today' | 'optin' | 'beta' | 'roadmap';
+type Status = 'today' | 'optin' | 'roadmap';
 const statusLabel: Record<Status, string> = {
   today: 'Works today',
   optin: 'Opt-in',
-  beta: 'Beta',
   roadmap: 'Roadmap',
 };
 
@@ -54,15 +53,14 @@ const features: Feature[] = [
     id: 'ios',
     icon: 'phone',
     title: 'iOS cockpit',
-    status: 'beta',
+    status: 'today',
     lede: 'A native app for iOS 18 and later.',
     points: [
       'See live sessions by host, with provider quota.',
       'Start a session. Send turns. Answer prompts. Hand off. Attach to the terminal.',
-      'Pair with a QR code. The credential stays in the iOS Keychain.',
-      'Build the app from source or use an internal TestFlight build. There is no public TestFlight or App Store listing.',
+      'Scan a QR code to pair with your private, self-hosted hub. The credential stays in the iOS Keychain.',
     ],
-    more: { href: LINKS.file('apps/drover/README.md'), label: 'iOS build guide' },
+    more: { href: LINKS.appStore, label: 'Download on the App Store' },
   },
   {
     id: 'recall',
@@ -153,7 +151,6 @@ const roadmap = [
   { title: 'Remote MCP', body: 'MCP stays loopback-only. A remote connection needs an operator-protected tunnel.' },
   { title: 'Lifecycle enforcement', body: 'Lifecycle scans report idle sessions and stale worktrees. Destructive stop and removal enforcement is not shipped.' },
   { title: 'Off-site backup', body: 'A verified backup to object storage is designed but not shipped.' },
-  { title: 'iOS distribution', body: 'Source builds and internal TestFlight are available. Public enrollment and an App Store listing are not available.' },
   { title: 'Packaging', body: 'Drover ships as source and a release wheel. Native packages do not exist.' },
 ];
 ---

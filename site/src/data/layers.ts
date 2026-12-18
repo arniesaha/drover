@@ -49,7 +49,7 @@ export const LAYERS: Layer[] = [
     short: 'Where people act',
     summary: 'Where you make the next decision: the phone, a chat or a terminal.',
     items: [
-      { text: 'Drover iOS app (source build, beta)', status: 'shipped' },
+      { text: 'Drover iOS app (App Store)', status: 'shipped' },
       { text: 'Drover web cockpit', status: 'shipped' },
       { text: 'Chat through an orchestrator', status: 'yours' },
       { text: 'Terminal, also from the app', status: 'shipped' },
