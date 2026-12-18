@@ -4,8 +4,11 @@ Drover is a native iOS client for supervising coding-agent sessions across your
 machines. It connects directly to the `/harness` REST and WebSocket API exposed
 by `drover-server`.
 
-The app is distributed from source for day-to-day development. It is **not**
-on the public App Store or **public** TestFlight. Operators preparing a production-lane
+[Download Drover on the App Store](https://apps.apple.com/in/app/drover/id6814012759)
+and pair it with your self-hosted hub over a private network. The requirements
+below are for building from source.
+
+Operators preparing a production-lane
 TestFlight candidate should follow
 [TestFlight runbook](docs/internal-testflight-runbook.md) and
 [distribution configuration](docs/distribution.md); that path is separate from

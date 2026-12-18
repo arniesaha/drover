@@ -5,6 +5,8 @@ order: 1
 source: docs/getting-started.md
 ---
 
+import { LINKS } from '../../site';
+
 Start with one machine. It runs the hub (`drover-server`), a host daemon (`drover-harnessd`) and one supported harness. The host daemon owns the live agent process and files. The hub keeps durable session state and history for a later session. Add other hosts after one task works.
 
 ## Before you start
@@ -14,7 +16,6 @@ You need:
 - macOS or Linux with Python 3.11 or later.
 - One supported harness, installed and signed in: Claude Code, Codex, Antigravity (`agy`) or DeepSeek Harness.
 - A PostgreSQL database, or a running Docker-compatible CLI so that the installer can manage one.
-- Xcode 16 or later and XcodeGen, only to build the iOS app.
 
 ## Install
 
@@ -109,20 +110,11 @@ An adapter can reconnect to its native session only when it advertises native-re
 
 ## Connect the iOS app
 
-You can build the app from source, or use an internal production-lane TestFlight build when an operator provides access. No public TestFlight invite or App Store listing is available.
+To use your own sessions, your iPhone must be able to reach your self-hosted Drover hub over a private network.
 
-1. Generate and open the project:
-
-   ```bash
-   brew install xcodegen
-   cd apps/drover
-   xcodegen generate
-   open Drover.xcodeproj
-   ```
-
-2. Select your Apple development team. Run the `Drover` scheme on a simulator or an iPhone with iOS 18 or later.
-3. On the hub, run `drover-server pair`.
-4. Scan the QR code in the app.
+1. Download Drover from the <a href={LINKS.appStore} rel="noopener">App Store</a> on an iPhone running iOS 18 or later.
+2. On the hub, run `drover-server pair`.
+3. Scan the QR code in the app.
 
 The code is single use and expires after ten minutes. The phone stores its credential in the iOS Keychain. If the camera is not available, select **Or enter it by hand** in **Pair & Connect**.
 
@@ -136,6 +128,8 @@ advertised_url = "<private-address>:7080"
 ```
 
 `metrics_host` is the bind address. `advertised_url` is the address in the QR code. Use a private LAN address or a private Tailscale address. Read [Security and privacy](/docs/security-privacy/) first.
+
+If you prefer to [build the iOS app from source](/contribute/#ios), you need Xcode 16 or later and XcodeGen.
 
 ## Add another host
 
