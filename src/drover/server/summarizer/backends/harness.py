@@ -81,6 +81,9 @@ _READINESS_MARKERS = (
     "network error",
     "fetch failed",
 )
+_DIAGNOSTIC_LIMIT = 300
+_ENVELOPE_FAILURE_KEYS = ("result", "errors", "error", "message")
+_NESTED_FAILURE_KEYS = ("message", "error", "detail", "reason", "code", "type")
 
 
 def _env_int(name: str, default: int) -> int:
@@ -151,6 +154,43 @@ def _run_cli(
 def _looks_retryable(*texts: str) -> bool:
     haystack = " ".join(text.lower() for text in texts if text)
     return any(marker in haystack for marker in _READINESS_MARKERS)
+
+
+def _failure_text(value: object) -> str:
+    """Return a semantic error field without serializing an entire envelope."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        for key in _NESTED_FAILURE_KEYS:
+            text = _failure_text(value.get(key))
+            if text:
+                return text
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            text = _failure_text(item)
+            if text:
+                return text
+    return ""
+
+
+def _failed_cli_detail(stdout: str, stderr: str) -> str:
+    """Choose one bounded failure diagnostic without exposing the full output."""
+    if stderr.strip():
+        return stderr[:_DIAGNOSTIC_LIMIT].strip()
+    try:
+        envelope = json.loads(stdout)
+    except ValueError:
+        return stdout[:_DIAGNOSTIC_LIMIT].strip()
+    if not isinstance(envelope, dict):
+        return stdout[:_DIAGNOSTIC_LIMIT].strip()
+    for key in _ENVELOPE_FAILURE_KEYS:
+        text = _failure_text(envelope.get(key))
+        if text:
+            return text[:_DIAGNOSTIC_LIMIT].strip()
+    subtype = envelope.get("subtype")
+    if isinstance(subtype, str):
+        return subtype[:_DIAGNOSTIC_LIMIT].strip()
+    return stdout[:_DIAGNOSTIC_LIMIT].strip()
 
 
 class ClaudeCodeBackend:
@@ -254,7 +294,7 @@ class ClaudeCodeBackend:
         stdout = completed.stdout or ""
         stderr = completed.stderr or ""
         if completed.returncode != 0:
-            detail = (stderr or stdout)[:300].strip()
+            detail = _failed_cli_detail(stdout, stderr)
             if _looks_retryable(stderr, stdout):
                 raise BackendReadinessError(
                     f"claude-code readiness: CLI exited {completed.returncode}: {detail}"
