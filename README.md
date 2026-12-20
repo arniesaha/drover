@@ -247,10 +247,9 @@ device signing, and server configuration.
 Drover is source-distributed software for technical users operating a trusted
 personal fleet. The latest public release is listed on
 [GitHub releases](https://github.com/arniesaha/drover/releases/latest); see the
-[changelog](CHANGELOG.md) and the release page for upgrade notes and checksums. Verify a pinned public release with `install.sh --verify-release`; private validation artifacts are not public releases. The Python server and
-native iOS client are
-functional. The iOS app is built from source or distributed to testers through
-the TestFlight production lane; it is not on the public App Store. Push notifications work when the
+[changelog](CHANGELOG.md) and the release page for upgrade notes and checksums. Verify a pinned public release with `install.sh --verify-release`; private validation artifacts are not public releases. Download [Drover for iOS](https://apps.apple.com/in/app/drover/id6814012759)
+from the App Store or build it from source. To control your sessions, pair the
+app with your self-hosted hub over a private network. Push notifications work when the
 hub is configured with an APNs key (see the
 [iOS guide](apps/drover/README.md#push-notifications)); otherwise the app falls
 back to best-effort local notifications. Packaging, host-bound credential
