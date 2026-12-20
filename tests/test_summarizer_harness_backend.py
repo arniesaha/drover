@@ -130,6 +130,60 @@ def test_generic_cli_failure_is_a_backend_error() -> None:
     with pytest.raises(BackendError) as excinfo:
         backend.summarize("prompt")
     assert not isinstance(excinfo.value, BackendReadinessError)
+    assert "unexpected token in settings" in str(excinfo.value)
+
+
+def test_nonzero_json_envelope_reports_result_after_metrics_as_readiness_error() -> (
+    None
+):
+    reason = "OAuth refresh token expired; run /login to reconnect"
+    envelope = json.dumps(
+        {
+            "type": "result",
+            "subtype": "error_during_execution",
+            "is_error": True,
+            "usage": {"cache_metrics": "0," * 200},
+            "session_id": "2db88e58-d93b-486e-8823-a1e44e9d413f",
+            "result": reason,
+        }
+    )
+    assert envelope.index(reason) > 300
+    backend = _backend(_runner_returning(envelope, returncode=1))
+
+    with pytest.raises(BackendReadinessError) as excinfo:
+        backend.summarize("prompt")
+
+    assert reason in str(excinfo.value)
+
+
+def test_nonzero_json_envelope_reports_nested_error_message() -> None:
+    reason = "OAuth session is no longer valid"
+    envelope = json.dumps(
+        {
+            "type": "result",
+            "subtype": "error_during_execution",
+            "is_error": True,
+            "usage": {"cache_metrics": "0," * 200},
+            "session_id": "2db88e58-d93b-486e-8823-a1e44e9d413f",
+            "errors": [{"message": reason}],
+        }
+    )
+    assert envelope.index(reason) > 300
+    backend = _backend(_runner_returning(envelope, returncode=1))
+
+    with pytest.raises(BackendReadinessError) as excinfo:
+        backend.summarize("prompt")
+
+    assert reason in str(excinfo.value)
+
+
+def test_nonzero_non_json_stdout_remains_a_bounded_diagnostic_fallback() -> None:
+    backend = _backend(_runner_returning("plain upstream failure", returncode=1))
+
+    with pytest.raises(BackendError) as excinfo:
+        backend.summarize("prompt")
+
+    assert "plain upstream failure" in str(excinfo.value)
 
 
 # --- readiness (retryable) ----------------------------------------------------
