@@ -283,11 +283,28 @@ class ProviderUsageService:
             self.duckdb_path, read_only=True, role="diagnostic"
         )
         try:
-            rows = _rows(con.execute("""
-                    SELECT *
-                    FROM provider_usage_snapshots
+            # Pick one snapshot per account before fetching its windows. The
+            # newest successful observation wins even after a failed probe.
+            # Without a success, keep the latest failure (including its
+            # null-window row). Snapshot ID breaks ties as in the history sort.
+            rows = _rows(
+                con.execute(
+                    """
+                    WITH chosen AS (
+                        SELECT provider, account_label, host_id,
+                               first(snapshot_id ORDER BY
+                                   (status IN ?) DESC, observed_at DESC, snapshot_id
+                               ) AS snapshot_id
+                        FROM provider_usage_snapshots
+                        GROUP BY provider, account_label, host_id
+                    )
+                    SELECT p.* FROM provider_usage_snapshots p
+                    SEMI JOIN chosen USING (provider, account_label, host_id, snapshot_id)
                     ORDER BY observed_at DESC, snapshot_id, window_kind
-                    """))
+                    """,
+                    [sorted(_SUCCESS_STATUSES)],
+                )
+            )
             connections = {
                 (row["provider"], row["account_label"], row["host_id"]): row
                 for row in _rows(con.execute("SELECT * FROM provider_connections"))
@@ -312,27 +329,16 @@ class ProviderUsageService:
         }
 
         snapshots = _snapshots_from_rows(rows)
-        by_account: dict[tuple[str, str, str], list[ProviderAccountSnapshot]] = {}
-        for snapshot in snapshots:
-            key = (snapshot.provider, snapshot.account_label, snapshot.host_id)
-            by_account.setdefault(key, []).append(snapshot)
-
         latest: list[ProviderAccountSnapshot] = []
         now = self.clock()
-        for key, account_snapshots in by_account.items():
-            if connections.get(key, {}).get("enabled") is False:
+        for base in snapshots:
+            connection = connections.get(
+                (base.provider, base.account_label, base.host_id)
+            )
+            if connection and connection.get("enabled") is False:
                 # Retired identity: its snapshots stay as history, but the host
                 # no longer reports it, so it is not a current account.
                 continue
-            base = next(
-                (
-                    snapshot
-                    for snapshot in account_snapshots
-                    if snapshot.status in _SUCCESS_STATUSES
-                ),
-                account_snapshots[0],
-            )
-            connection = connections.get(key)
             provider_observed_at = base.observed_at
             last_success_at = connection.get("last_success_at") if connection else None
             effective_observed_at = (

@@ -1783,3 +1783,71 @@ def test_latest_accounts_filters_historical_unsupported_anthropic_windows(
     provider_service.refresh_host(provider_host, fetch=lambda host: payload)
     account = provider_service.latest_accounts()[0]
     assert {w.kind for w in account.windows} == {"five_hour", "extra_usage"}
+
+
+def test_latest_accounts_only_fetches_winning_windows_from_history(
+    provider_service, monkeypatch
+):
+    """An arbitrarily long history must not cross into Python on every overview."""
+    from drover.server.providers import service
+
+    now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    provider_service.clock = lambda: now
+
+    def snapshot(key, minutes, *, host="studio", status="ok"):
+        return ProviderAccountSnapshot(
+            snapshot_id=key,
+            dedup_key=key,
+            provider="openai",
+            account_label="shared",
+            plan_label=None,
+            host_id=host,
+            status=status,
+            observed_at=now - timedelta(minutes=minutes),
+            windows=(
+                (
+                    ProviderUsageWindow("secondary", 35),
+                    ProviderUsageWindow("primary", 20),
+                )
+                if status == "ok"
+                else ()
+            ),
+            source="codex-app-server",
+        )
+
+    provider_service._persist_new_snapshots(
+        (
+            *(snapshot(f"older-{i}", i) for i in range(3, 103)),
+            snapshot("b", 2),
+            snapshot("a", 2),
+            snapshot("newer-error", 1, status="error"),
+        ),
+        host_id="studio",
+    )
+    provider_service._persist_new_snapshots(
+        (
+            snapshot("old-failure", 2, host="laptop", status="error"),
+            snapshot("failure", 1, host="laptop", status="error"),
+        ),
+        host_id="laptop",
+    )
+    fetched = []
+    read_rows = service._rows
+
+    def count_windows(cursor):
+        rows = read_rows(cursor)
+        fetched.extend(row["snapshot_id"] for row in rows if "window_kind" in row)
+        return rows
+
+    monkeypatch.setattr(service, "_rows", count_windows)
+    accounts = provider_service.latest_accounts()
+
+    assert [(a.host_id, a.snapshot_id, a.status) for a in accounts] == [
+        ("laptop", "failure", "error"),
+        ("studio", "a", "ok"),
+    ]
+    assert [(w.kind, w.used_percent) for w in accounts[1].windows] == [
+        ("primary", 20),
+        ("secondary", 35),
+    ]
+    assert sorted(fetched) == ["a", "a", "failure"]
