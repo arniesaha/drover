@@ -356,6 +356,7 @@ class MemoryRepository:
         limit: int = 20,
         project_key: Optional[str] = None,
         task_id: Optional[str] = None,
+        task_ids: Optional[Iterable[str]] = None,
         session_ids: Optional[Iterable[str]] = None,
         since: Optional[datetime] = None,
     ) -> list[SessionSummary]:
@@ -368,6 +369,12 @@ class MemoryRepository:
         if task_id is not None:
             clauses.append("task_id = ?")
             params.append(task_id)
+        if task_ids is not None:
+            ids = sorted({str(task) for task in task_ids if task})
+            if not ids:
+                return []
+            clauses.append("task_id = ANY(?)")
+            params.append(ids)
         if session_ids is not None:
             ids = sorted({str(s) for s in session_ids if s})
             if not ids:

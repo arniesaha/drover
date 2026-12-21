@@ -23,6 +23,7 @@ from drover.server.mcp.tools import (
     drover_session_summary,
     drover_task_status,
 )
+from drover.server.memory_store import MemoryRepository
 from drover.task_id import compute_task_id
 
 
@@ -322,6 +323,52 @@ def test_handoff_spans_branches_when_branch_omitted(
     assert "sess-A" in branch_ids
     assert "sess-C" not in branch_ids
     assert out_main["task_id"] == ctx["task_id"]
+
+
+def test_repo_handoff_batches_task_summary_reads(
+    tmp_path: Path, pg_control_path: Path, monkeypatch
+) -> None:
+    """An unbranched handoff must not make one PG read per repository task."""
+    parquet_dir, duckdb_path = _seed(tmp_path)
+    ctx = _populate(parquet_dir, duckdb_path)
+    con = duckdb.connect(str(duckdb_path))
+    try:
+        con.executemany(
+            """INSERT INTO tasks (task_id, repo_owner, repo_name, branch, principal_id,
+                                   status, created_at, last_activity_at, session_count,
+                                   total_cost_usd)
+               VALUES (?, ?, ?, ?, 'arnab', 'open', now(), now(), 1, 0.0)""",
+            [
+                (
+                    f"task-{index}",
+                    ctx["repo_owner"],
+                    ctx["repo_name"],
+                    f"feature-{index}",
+                )
+                for index in range(49)
+            ],
+        )
+    finally:
+        con.close()
+
+    calls: list[dict] = []
+    original = MemoryRepository.recent_summaries
+
+    def counted_recent_summaries(self, **kwargs):
+        calls.append(kwargs)
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(MemoryRepository, "recent_summaries", counted_recent_summaries)
+    out = drover_handoff(
+        duckdb_path=duckdb_path,
+        repo_owner=ctx["repo_owner"],
+        repo_name=ctx["repo_name"],
+    )
+
+    assert any("Plan 1" in summary["summary_md"] for summary in out["summaries"])
+    assert len(calls) == 2
+    assert len(calls[0]["task_ids"]) == 50
+    assert calls[1]["project_key"] == f'{ctx["repo_owner"]}/{ctx["repo_name"]}'
 
 
 def test_handoff_task_id_path_unchanged(tmp_path: Path, pg_control_path: Path) -> None:
