@@ -204,7 +204,12 @@ def test_project_brief_returns_row(tmp_path: Path, pg_control_path: Path) -> Non
     assert out["brief_md"] == "Nexus is the local lakehouse."
     assert "src/nexus/server/wol.py" in out["key_files"]
     assert out["session_count"] == 5
-    assert out["stale"] is False
+    # A stored brief alone cannot establish current activity.
+    assert out["latest_session_activity_at"] is None
+    assert out["latest_summary_generated_at"] is None
+    assert out["stale"] is None
+    assert out["freshness_status"] == "unknown"
+    assert out["freshness_warning"]
 
 
 def test_project_brief_marks_stale_when_newer_session_activity_exists(
@@ -648,3 +653,90 @@ def test_recall_requires_embedding(tmp_path: Path) -> None:
     _, duckdb_path = _seed(tmp_path)
     with pytest.raises(ValueError, match="required"):
         drover_recall(duckdb_path=duckdb_path)
+
+
+@pytest.mark.parametrize(
+    "marker, ended, generated, expected",
+    [
+        ("2026-10-06", "2026-12-22", "2026-12-22", "stale"),
+        ("2026-12-21", "2026-10-06", "2026-12-21T03:50:00", "unknown"),
+        ("2026-10-06", "2026-12-21", "2026-12-21T03:50:00", "stale"),
+        ("2026-12-21", "2026-12-21", "2026-12-21T03:50:00", "fresh"),
+        ("2026-12-21", "2026-12-21", "2026-12-21T03:51:22", "fresh"),
+        ("2026-12-21", "2026-12-21", "2026-12-22", "stale"),
+        ("2026-12-21", "2026-12-22", "2026-12-22", "stale"),
+        (None, "2026-12-21", "2026-12-21T03:50:00", "unknown"),
+        (None, "2026-12-22", "2026-12-22", "stale"),
+        ("2026-12-21", None, "2026-12-21T03:50:00", "unknown"),
+        (None, None, "2026-12-22", "stale"),
+    ],
+)
+def test_project_brief_distinguishes_activity_and_generation(
+    tmp_path, pg_control_path, marker, ended, generated, expected
+):
+    def utc(value):
+        return (
+            datetime.fromisoformat(value).replace(tzinfo=timezone.utc)
+            if value
+            else None
+        )
+
+    _, path = _seed(tmp_path)
+    key = "owner/repo"
+    put_summary(
+        path, "s", project_key=key, ended_at=utc(ended), generated_at=utc(generated)
+    )
+    put_brief(
+        path,
+        key,
+        last_activity_at=utc(marker),
+        generated_at=utc("2026-12-21T03:51:22"),
+        next_steps_md="Review and deploy.",
+    )
+    out = drover_project_brief(duckdb_path=path, project_key=key)
+    assert out["freshness_status"] == expected
+    assert out["stale"] is {"unknown": None, "stale": True, "fresh": False}[expected]
+    assert bool(out["freshness_warning"]) == (expected != "fresh")
+    assert out["latest_session_activity_at"] == (
+        utc(ended).isoformat() if ended else None
+    )
+    assert out["latest_summary_generated_at"] == utc(generated).isoformat()
+    if generated == "2026-12-22" and ended != generated:
+        assert "summary" in out["freshness_warning"]
+    assert "owner" in out["next_steps_warning"]
+
+
+@pytest.mark.parametrize("source", ["control", "daily"])
+def test_project_brief_warns_on_unsummarized_session_activity(
+    tmp_path, pg_control_path, source
+):
+    _, path = _seed(tmp_path)
+    key = "owner/repo"
+    ended = datetime(2026, 12, 21, tzinfo=timezone.utc)
+    generated = ended + timedelta(hours=3)
+    put_summary(path, "s", project_key=key, ended_at=ended, generated_at=generated)
+    put_brief(path, key, last_activity_at=ended, generated_at=generated)
+    later = ended + timedelta(days=1)
+    if source == "control":
+        with control_plane_connection(path) as con:
+            con.execute(
+                """INSERT INTO harness_sessions
+              (session_id, host_id, harness, command, status, repo_owner, repo_name,
+               last_activity, updated_at)
+              VALUES ('s', 'h', 'codex', 'codex', 'running', 'owner', 'repo', ?, ?),
+                     ('other', 'h', 'codex', 'codex', 'running', 'other', 'repo', ?, ?),
+                     ('noise', 'h', 'codex', 'collector', 'running', 'owner', 'repo', ?, ?),
+                     ('edited', 'h', 'codex', 'codex', 'running', 'owner', 'repo', NULL, ?)""",
+                [later, ended, *([later + timedelta(days=1)] * 5)],
+            )
+    else:
+        with duckdb.connect(str(path)) as con:
+            con.execute(
+                """INSERT INTO agent_event_day_summary
+              VALUES ('2026-12-22', 's', 'a', 'owner', 'repo', 1, ?, ?, false, now())""",
+                [later, later],
+            )
+    out = drover_project_brief(duckdb_path=path, project_key=key)
+    assert out["stale"] is True
+    assert out["latest_session_activity_at"] == later.isoformat()
+    assert "newer session activity" in out["freshness_warning"]

@@ -18,6 +18,16 @@ ACTIVITY_DAILY_SCHEMA = {
 }
 
 
+# The serving connection binds the current control-store identity snapshot.
+# A mapped native alias must not advance the canonical project's statistics.
+PROJECT_ACTIVITY_FROM = """FROM lake.activity_daily d
+    WHERE repo_owner=? AND repo_name=?
+      AND (source='control' OR NOT EXISTS (
+        SELECT 1 FROM memory_session_identity m
+        WHERE d.session_id IN (m.harness_session_id,m.native_session_id)
+          AND m.native_session_id IS DISTINCT FROM m.harness_session_id))"""
+
+
 def refresh_activity_daily(con, dates: Iterable[str]) -> None:
     """Replace affected daily facts in the caller's current lake transaction.
 

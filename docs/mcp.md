@@ -94,6 +94,38 @@ identify `state_source`, `control_store` (Postgres on the hub), and `authoritati
 Omitting it asserts that the vector uses the configured model.
 `drover_session_close` is a mutation and is outside the read contract.
 
+### Project brief freshness
+
+`drover_project_brief` distinguishes what the synthesis covered from what
+the hub can observe now.
+
+- New briefs store the newest `ended_at` among the final summaries in the
+  prompt as `last_activity_at`. This is the last substantive turn summarized.
+  A task timestamp can predate that turn or include work outside the prompt.
+  Previously stored markers are returned unchanged.
+- `latest_session_activity_at` takes the newest observed session end,
+  non-collector harness `last_activity`, and repository activity from the
+  selected backend (identity-filtered daily events on DuckLake, daily events
+  and task activity on legacy DuckDB). Registry metadata edits do not count.
+- `latest_summary_generated_at` measures summary generation separately.
+  A summary regenerated after the brief can invalidate it even when the
+  session ended earlier. Regeneration does not move session activity.
+- `freshness_status` is `stale` when observed activity exceeds the stored
+  marker or brief generation time, or a summary was generated after the
+  brief. A known stale signal wins even when another marker is missing.
+  Otherwise missing evidence or a marker ahead of the latest summarized
+  end gives `unknown` (`stale: null`). Both carry a `freshness_warning`.
+  `fresh` only describes agreement with the observed timestamps. The
+  default prompt uses eight final summaries and the read checks up to 50
+  recent summaries. This does not establish source or summary completeness.
+
+The brief uses session reports without verified owner receipts.
+`next_steps_warning` qualifies suggestions even on a fresh brief. The prompt
+asks the model to drop suggestions superseded by newer completion reports.
+Check current owner evidence before acting on a proposed review or deployment.
+A summary cannot establish acceptance, merge or deployment. Recall bundles
+include the cautions before the synthesized text.
+
 ## Provider quota
 
 `drover_provider_quota` shows provider quota for every account across hosts. It

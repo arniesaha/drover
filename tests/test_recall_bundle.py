@@ -98,3 +98,20 @@ def test_unscoped_hub_bundle_has_no_repository_context(service):
 def test_hub_bundle_rejects_invalid_inputs(service, arguments):
     with pytest.raises(ValueError):
         service.recall_bundle(**arguments)
+
+
+def test_project_brief_cautions_survive_recall(service, monkeypatch):
+    monkeypatch.setattr(
+        module,
+        "drover_project_brief",
+        lambda **kw: {
+            "brief_md": "Brief.",
+            "freshness_warning": "Stale synthesis.",
+            "next_steps_warning": "Check current owner evidence.",
+            "next_steps_md": "Deploy.",
+        },
+    )
+    bundle = service.recall_bundle("recall", repo="owner/repo")
+    text = bundle["drover_context"]["project_brief"]["text"]
+    assert text.index("Stale synthesis.") < text.index("Deploy.")
+    assert text.index("Check current owner evidence.") < text.index("Deploy.")

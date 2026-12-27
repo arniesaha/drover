@@ -390,6 +390,9 @@ def _project_brief(row: dict, *, retrieval_timestamp: str) -> dict | None:
     )
     if not text:
         return None
+    text = _join_content(
+        row.get("freshness_warning"), row.get("next_steps_warning"), text
+    )
     return _source_item(
         source_type="project_brief",
         source_identifiers={
