@@ -154,3 +154,84 @@ Warnings are logged as `[openclaw_sqlite] ...` by `drover-collect run`.
 - Archive bytes and decoded content are capped at 64 MiB per generation, with
   an 8 MiB record limit. Larger archives are reported unavailable for retry.
 - zstd payloads compressed with a custom dictionary are not supported.
+
+## Stock owner wake pilot (#1122, inactive)
+
+On 2026-12-27, unauthenticated GETs against the private gateway returned
+200 JSON for `/healthz` and 200 HTML identical to `/` for `/hooks/wake`,
+`/hooks/agent` and `/hooks/drover`. To repeat, compare status, media type
+and body equality in memory only. Do not send a POST or credentials.
+Stock checks the enabled base path and rejects GET with 405 and
+`Allow: POST` **before** authentication. The default paths reached the UI.
+Disabled ingress, a different base path, unresolved credentials at startup
+or an intermediary remain possible. No live 401 or bad sender token was proven.
+
+Studio runs a node worker. The gateway installation and effective config
+were unavailable for inspection. Evidence below comes from the matching
+npm release (2026.12.22, `dist/build-info.json` commit
+`4c846a0888237bb5d255af8c4f21b62acf30b82e`).
+
+- `docs/gateway/config-hooks.md`, `dist/zod-schema-BLAfIjVS.mjs` and
+  `dist/hooks-AWzHqIKQ.mjs` define external HTTP hooks. The packaged CLI
+  references `docs/cli/hooks.md` and `docs/cli/webhooks.md` cover internal
+  hooks and Gmail respectively. Neither establishes HTTP ingress readiness.
+- `dist/hooks-B6KYA2Gg.mjs` implements the request handler and wake dispatcher.
+  Direct `/hooks/wake` takes text and optional mode, agentId and sessionKey.
+  Caller-selected keys require explicit opt-in. Without a key a wake can
+  land in the agent's main session. Global scope can override targeting.
+  `/hooks/agent` starts a separate run by default.
+- Drover's GitHub webhook is inbound. The retired continuity plugin listed
+  runs using a Drover bearer credential and requested wakes inside OpenClaw.
+  The owner tool calls Drover. None sends an external stock hook. The
+  continuity inbox deduplicates reports by run, source and source event ID.
+  Its leases, redelivery and fenced ACK remain separate from notification.
+
+### Proposed private receiver contract
+
+After coordination with the upgrade owner, verify `hooks.enabled`, the
+resolved dedicated `hooks.token`, default path, allowed agent and key
+prefixes, non-global session scope and the existing Nix session from the
+issue's owner binding. Verify the first matching `hooks.mappings` entry
+has these values (replace the descriptive session placeholder privately).
+
+```json
+{
+  "match": {"path": "drover"},
+  "action": "wake",
+  "agentId": "main",
+  "sessionKey": "<exact existing owner session key>",
+  "wakeMode": "now",
+  "textTemplate": "Drover continuity event {{payload.eventId}}"
+}
+```
+
+Keep `allowRequestSessionKey` off. The static key pins this mapping.
+The shared hook credential also authorizes other hook routes. Restrict
+access to trusted processes and confirm the listener before releasing it.
+Stock accepts Bearer or X-OpenClaw-Token, rejects query credentials (400)
+and missing or wrong credentials (401, throttled to 429 on repetition).
+Never reuse gateway login, Drover API, owner handoff or GitHub credentials.
+
+### Sender and proof gates
+
+`drover.server.harness.openclaw_wake.notify_owner` is an unregistered
+one-shot adapter. A future owner-approved caller must run beside the
+trusted gateway on loopback port 18789 or use an approved private local
+forward. Studio's remote HTTP address is deliberately unsupported.
+Inject the dedicated credential from existing secret storage in memory.
+After commit, select only new inbox events bound to that owner and pass
+the report's 64-character event ID. Repeated reports can return the same
+ID, so a successful report call alone cannot establish newness.
+
+Only the ID travels in JSON. The adapter uses a Bearer header, no proxy
+or redirects, three-second socket timeout and one retry on connect failure
+only. Reconcile unknown results before resending. A wake has no agent
+idempotency cache. Identical latest pending text may coalesce, but later
+replays can wake again. Neither queued nor coalesced proves receipt.
+No hook response may advance workflow state.
+
+Keep existing polling until a coordinated private trial correlates a real
+committed event ID with the gateway's admission, the exact Nix session's
+received event and its resulting wake. Confirm no other session ran and
+no duplicate workflow effect occurred. Review failed authentication and
+ambiguous delivery separately before cutover.
