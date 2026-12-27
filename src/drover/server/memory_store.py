@@ -452,6 +452,19 @@ class MemoryRepository:
             ).fetchall()
         return {row[0]: _recap_from_row(row[0], row[1:]) for row in rows}  # type: ignore[misc]
 
+    def project_session_activity(self, owner: str, name: str) -> datetime | None:
+        """Latest harness activity, including events awaiting analytical export.
+
+        Registry metadata updates alone do not represent session activity.
+        """
+        with self.connection() as con:
+            return con.execute(
+                """SELECT max(last_activity) FROM harness_sessions
+                   WHERE repo_owner = ? AND repo_name = ?
+                     AND command IS DISTINCT FROM 'collector'""",
+                [owner, name],
+            ).fetchone()[0]
+
     def brief(self, project_key: str) -> Optional[ProjectBrief]:
         with self.connection() as con:
             row = con.execute(

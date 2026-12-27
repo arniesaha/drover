@@ -182,7 +182,8 @@ def test_brief_worker_without_postgres_memory_is_a_noop(tmp_path: Path) -> None:
 
 def test_brief_worker_writes_brief_and_completes(store: Path) -> None:
     _insert_task(store, session_count=7)
-    _put_summary(store, "S1")
+    ended = datetime(2026, 6, 2, 12, tzinfo=timezone.utc)
+    _put_summary(store, "S1", ended_at=ended)
     _enqueue(store)
     backend = _StubBackend()
 
@@ -196,7 +197,7 @@ def test_brief_worker_writes_brief_and_completes(store: Path) -> None:
     assert brief.key_files == ("app/models.py", "app/main.py")
     assert brief.generator_model == "stub-brief-v1"
     assert brief.session_count == 7
-    assert brief.last_activity_at.replace(tzinfo=None) == datetime(2026, 6, 1, 12, 0)
+    assert brief.last_activity_at == ended
     assert (brief.source_session_id, brief.source_version) == ("S1", "v1")
     assert "summary for S1" in backend.prompts[0]
     assert _job(store).status == "succeeded"
@@ -267,3 +268,59 @@ def test_brief_worker_retries_backend_failure(store: Path) -> None:
     assert job.status == "retry_wait" and job.failures == 1
     assert job.error_category == "brief_backend" and "529" in job.last_error
     assert MemoryRepository(store).brief("arniesaha/nexus") is None
+
+
+@pytest.mark.parametrize("task_date", ["2026-10-06", "2026-12-22"])
+def test_brief_marker_tracks_only_activity_in_the_prompt(store: Path, task_date):
+    """An old task must not hide December. A newer task is not covered either."""
+    from memory_helpers import put_summary
+
+    from drover.server.mcp.tools import drover_project_brief
+
+    _insert_task(store, session_count=7)
+    with duckdb.connect(str(store)) as con:
+        con.execute("UPDATE tasks SET last_activity_at = ?", [task_date])
+    project = "arniesaha/nexus"
+    ended = datetime.fromisoformat("2026-12-21T03:45:00+00:00")
+    put_summary(
+        store,
+        "S1",
+        project_key=project,
+        ended_at=ended,
+        generated_at=datetime.fromisoformat("2026-12-21T03:50:00+00:00"),
+    )
+    put_summary(
+        store,
+        "older",
+        project_key=project,
+        ended_at=ended - timedelta(days=1),
+        generated_at=ended,
+    )
+    _put_summary(
+        store, "other", project_key="other/nexus", ended_at=ended + timedelta(days=2)
+    )
+    _enqueue(store)
+    backend = _StubBackend()
+    assert BriefWorker(duckdb_path=store, backend=backend).drain_once() == 1
+    brief = MemoryRepository(store).brief(project)
+    assert brief.last_activity_at == ended
+    assert brief.session_count == 7
+    assert f"last_activity : {ended.isoformat()}" in backend.prompts[0]
+    # Keep the read independent of the machine clock used by the PG default.
+    with control_plane_connection(store) as con:
+        con.execute(
+            "UPDATE project_briefs SET generated_at = ? WHERE project_key = ?",
+            [datetime.fromisoformat("2026-12-21T03:51:22+00:00"), project],
+        )
+    result = drover_project_brief(duckdb_path=store, project_key=project)
+    assert result["stale"] is (task_date == "2026-12-22")
+
+
+def test_unknown_summary_end_is_not_replaced_with_task_or_generation(store: Path):
+    from memory_helpers import put_summary
+
+    _insert_task(store)
+    put_summary(store, "S1", project_key="arniesaha/nexus", ended_at=None)
+    _enqueue(store)
+    assert BriefWorker(duckdb_path=store, backend=_StubBackend()).drain_once() == 1
+    assert MemoryRepository(store).brief("arniesaha/nexus").last_activity_at is None

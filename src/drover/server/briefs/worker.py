@@ -6,8 +6,8 @@ them), asks the backend to synthesize a project-level brief, and upserts the
 result into ``project_briefs`` in the PostgreSQL control store -- in the same
 transaction that completes the job. The job ledger is the only queue; the
 DuckDB ``brief_jobs`` table, the ledger shadow and the Redis brief stream are
-gone from this path. Session counts and last activity are still read from the
-analytical DuckDB (``tasks`` / canonical agent events), read-only.
+gone from this path. Session counts are best-effort analytical statistics.
+Activity coverage comes only from the final summaries used in the prompt.
 
 Briefs are second-order summaries (summary-of-summaries). They benefit
 from a stronger backend, so the worker selects with ``job_kind="project_brief"``
@@ -200,29 +200,40 @@ class BriefWorker:
     def _project_stats(
         self, owner: str, name: str, summaries: list[SessionSummary]
     ) -> tuple[int, Optional[datetime]]:
-        """Session count and last activity from the analytical DuckDB.
+        """Best-effort session count and the prompt's source activity marker.
 
-        ``tasks`` first, canonical agent events when no task row carries the
-        repo. Read-only and best-effort: if the analytical store cannot be
-        read, fall back to what the summaries themselves say rather than fail
-        a brief over a statistic.
+        A task can lag the summaries or already include unsummarized events.
+        Neither its clock nor summary generation time describes the input.
         """
+        from drover.server.lake.activity_daily import PROJECT_ACTIVITY_FROM
+        from drover.server.lake.serving import open_history, selected_config
+
+        last_activity = max(
+            (s.ended_at for s in summaries if s.ended_at is not None), default=None
+        )
+        if selected_config(self.duckdb_path).backend == "ducklake":
+            with open_history(self.duckdb_path) as con:
+                (session_count,) = con.execute(
+                    f"SELECT count(DISTINCT session_id) {PROJECT_ACTIVITY_FROM}",
+                    [owner, name],
+                ).fetchone()
+            return int(session_count or len(summaries)), last_activity
+
         try:
             con = open_duckdb_connection(
                 self.duckdb_path, read_only=True, role="diagnostic"
             )
             try:
-                session_count, last_activity = con.execute(
-                    """SELECT sum(COALESCE(session_count, 0)), max(last_activity_at)
+                (session_count,) = con.execute(
+                    """SELECT sum(COALESCE(session_count, 0))
                        FROM tasks
                        WHERE repo_owner=? AND repo_name=?""",
                     [owner, name],
                 ).fetchone()
-                if session_count is None and last_activity is None:
-                    session_count, last_activity = con.execute(
+                if session_count is None:
+                    (session_count,) = con.execute(
                         f"""WITH {canonical_agent_events_cte()}
-                           SELECT count(DISTINCT session_id),
-                                  max(TRY_CAST(timestamp AS TIMESTAMP))
+                           SELECT count(DISTINCT session_id)
                            FROM canonical_agent_events
                            WHERE repo_owner=? AND repo_name=?""",
                         [owner, name],
@@ -231,13 +242,8 @@ class BriefWorker:
                 con.close()
         except (duckdb.Error, OSError) as e:
             log.warning("brief %s/%s: analytical stats unavailable: %s", owner, name, e)
-            session_count, last_activity = None, None
-        if not session_count:
-            session_count = len(summaries)
-        if last_activity is None:
-            ended = [s.ended_at for s in summaries if s.ended_at is not None]
-            last_activity = max(ended) if ended else None
-        return int(session_count or 0), last_activity
+            session_count = None
+        return int(session_count or len(summaries)), last_activity
 
     def _regenerate_brief(
         self, ledger: JobLedger, job: ClaimedJob, backend: LLMBackend

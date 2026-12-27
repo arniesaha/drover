@@ -367,13 +367,11 @@ def _repo_summaries(
             # column, so tasks come from the summaries it finds. The alias
             # rule is the agent_events view's: native rows of a mapped
             # harness/native session pair never name the session.
+            from drover.server.lake.activity_daily import PROJECT_ACTIVITY_FROM
+
             rows = con.execute(
-                """SELECT session_id FROM lake.activity_daily d
-                WHERE repo_owner=? AND repo_name=? AND session_id IS NOT NULL
-                  AND (source='control' OR NOT EXISTS (
-                    SELECT 1 FROM memory_session_identity m
-                    WHERE d.session_id IN (m.harness_session_id,m.native_session_id)
-                      AND m.native_session_id IS DISTINCT FROM m.harness_session_id))
+                f"""SELECT session_id {PROJECT_ACTIVITY_FROM}
+                AND session_id IS NOT NULL
                 GROUP BY session_id ORDER BY max(last_event_at) DESC LIMIT ?""",
                 [owner, name, _RECALL_SCOPE_LIMIT],
             ).fetchall()
@@ -924,66 +922,71 @@ def drover_project_brief(
     row = _summary_row(brief, _BRIEF_KEYS)
     con = _history_connect(duckdb_path)
     try:
-        # Newest activity the brief could have missed: summaries of the repo's
-        # sessions (ended or regenerated) and the tasks' own activity marker.
-        candidates: list[datetime | None] = []
-        for summary in _repo_summaries(
+        summaries = _repo_summaries(
             repo, con, owner=owner, name=name, limit=_BRIEF_FRESHNESS_SUMMARIES
-        ):
-            candidates.extend(
-                [_as_utc(summary.ended_at), _as_utc(summary.generated_at)]
-            )
+        )
         from drover.server.lake.serving import selected_config
 
         if selected_config(duckdb_path).backend == "ducklake":
-            task_latest = con.execute(
-                """SELECT max(last_event_at) FROM lake.activity_daily d
-                WHERE repo_owner=? AND repo_name=?
-                  AND (source='control' OR NOT EXISTS (
-                    SELECT 1 FROM memory_session_identity m
-                    WHERE d.session_id IN (m.harness_session_id,m.native_session_id)
-                      AND m.native_session_id IS DISTINCT FROM m.harness_session_id))""",
+            from drover.server.lake.activity_daily import PROJECT_ACTIVITY_FROM
+
+            analytics_latest = con.execute(
+                f"SELECT max(last_event_at) {PROJECT_ACTIVITY_FROM}",
                 [owner, name],
             ).fetchone()
         else:
-            task_latest = con.execute(
-                """SELECT MAX(TRY_CAST(last_activity_at AS TIMESTAMP))
-                     FROM tasks WHERE repo_owner = ? AND repo_name = ?""",
-                [owner, name],
+            analytics_latest = con.execute(
+                """SELECT
+                     (SELECT max(last_activity_at) FROM tasks
+                      WHERE repo_owner = ? AND repo_name = ?),
+                     (SELECT max(last_event_at) FROM agent_event_day_summary
+                      WHERE repo_owner = ? AND repo_name = ?)""",
+                [owner, name, owner, name],
             ).fetchone()
-        candidates.append(_as_utc(task_latest[0]) if task_latest else None)
     finally:
         con.close()
-    present = [value for value in candidates if value is not None]
-    latest_activity = max(present) if present else None
 
+    # A summary can be regenerated long after its final turn. Compare each
+    # clock only to the corresponding marker, preserving absent evidence.
+    def newest(values):
+        return max((v for v in map(_as_utc, values) if v is not None), default=None)
+
+    latest_end = newest(s.ended_at for s in summaries)
+    latest_generation = newest(s.generated_at for s in summaries)
+    latest_activity = newest(
+        [latest_end, repo.project_session_activity(owner, name), *analytics_latest]
+    )
     generated_at = _as_utc(brief.generated_at)
-    last_activity_at = _as_utc(brief.last_activity_at)
-    latest_activity_dt = latest_activity
-    stale = False
+    marker = _as_utc(brief.last_activity_at)
+    status = "stale"
     warning = ""
-    if latest_activity_dt and generated_at and latest_activity_dt > generated_at:
-        stale = True
-        warning = (
-            "project brief may be stale: newer session activity exists after "
-            "the brief was generated; prefer drover_recent_sessions/drover_handoff "
-            "for continuation context"
-        )
-    elif (
-        latest_activity_dt
-        and last_activity_at
-        and latest_activity_dt > last_activity_at
-    ):
-        stale = True
-        warning = (
-            "project brief activity marker is stale: newer session activity exists; "
-            "prefer drover_recent_sessions/drover_handoff for continuation context"
-        )
+    if latest_activity and generated_at and latest_activity > generated_at:
+        warning = "newer session activity exists after the brief was generated"
+    elif latest_activity and marker and latest_activity > marker:
+        warning = "newer session activity exists beyond the brief's activity marker"
+    elif latest_generation and generated_at and latest_generation > generated_at:
+        warning = "a session summary was generated after the brief"
+    elif not (marker and generated_at and latest_generation) or marker != latest_end:
+        # A historical task-derived marker can also be ahead of every input.
+        status = "unknown"
+        warning = "missing timestamps or no matching summarized activity"
+    else:
+        status = "fresh"
 
     row["latest_session_activity_at"] = _coerce(latest_activity)
-    row["stale"] = stale
-    row["freshness_status"] = "stale" if stale else "fresh"
-    row["freshness_warning"] = warning
+    row["latest_summary_generated_at"] = _coerce(latest_generation)
+    row["stale"] = None if status == "unknown" else status == "stale"
+    row["freshness_status"] = status
+    row["freshness_warning"] = (
+        f"project brief freshness {status}: {warning}. "
+        "Prefer drover_recent_sessions/drover_handoff for continuation context."
+        if warning
+        else ""
+    )
+    row["next_steps_warning"] = (
+        "Suggestions from session summaries only. This brief has no verified owner "
+        "receipts. Check current owner evidence before treating work as pending."
+    )
     return row
 
 

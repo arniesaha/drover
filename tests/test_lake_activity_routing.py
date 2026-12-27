@@ -659,3 +659,21 @@ def test_recent_sessions_without_memory_still_fails_closed(verified_lake, monkey
     result = tools.drover_recent_sessions(duckdb_path=path, project_key="o/r")
 
     assert result["status"] == "unavailable"
+
+
+def test_brief_stats_respect_selected_lake_and_summary_coverage(
+    verified_lake, monkeypatch
+):
+    from memory_helpers import put_summary
+
+    from drover.server.briefs import worker
+
+    _, path, config = verified_lake
+    configure_analytics(path, config)
+    ended = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    summary = put_summary(path, "s", project_key="o/r", ended_at=ended)
+    monkeypatch.setattr(
+        worker, "open_duckdb_connection", lambda *a, **kw: pytest.fail("legacy read")
+    )
+    stats = worker.BriefWorker(duckdb_path=path)._project_stats("o", "r", [summary])
+    assert stats == (1, ended)
