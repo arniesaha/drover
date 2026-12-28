@@ -324,7 +324,23 @@ All outcomes leave workflow state and the existing polling path alone.
 
 #### Provisioning checklist for a separate approved rollout
 
-1. Verify separate OS identities on both machines. Neither harnessd nor
+**Live preflight failed on Studio (2026-12-28).** The hub on port 7080
+and harnessd on port 7081 both ran as UID 501. The macOS installer loads
+both jobs as per-user LaunchAgents. The relay runs inside the hub, so an
+SSH identity and redemption key readable by that UID would also be
+accessible to harnessd and its same-user children, even at mode 0400.
+The relay's file checks cannot detect this shared identity. Keep the
+pilot disabled and do not provision credentials on this layout.
+
+1. Before provisioning and again before activation, match the live
+   `com.drover.server` and `com.drover.harnessd` PIDs from `launchctl list`
+   to their listening ports with `lsof`. Check real and effective UIDs
+   with `ps -o pid,ruid,uid`. Require a dedicated Studio hub account
+   distinct from harnessd and all worker accounts. Only the hub account
+   may use the Studio SSH identity and redemption key. Protect the hub
+   runtime, imports, launch configuration, binding and host pins from
+   worker writes. On NAS require the separate forced-command account
+   below. Stop if isolation cannot be verified. Neither harnessd nor
    its children may read the pilot files, modify the trusted executable,
    invoke the dedicated identity or access the gateway credential. Stop
    if a shared UID or writable import path defeats this boundary. Use an
@@ -358,9 +374,12 @@ All outcomes leave workflow state and the existing polling path alone.
 
    The SSH client supplies no command. The forced program rejects
    `SSH_ORIGINAL_COMMAND` and `SSH_TTY`. Bound runtime is 12 seconds.
-4. Verify NAS 127.0.0.1 port 7080 already terminates through the managed
-   SSH tunnel at the authenticated Studio hub's loopback listener in the
-   **same process** as ingestion. No load balancing, LAN fallback, public
+4. Verify the existing managed SSH tunnel from NAS `127.0.0.1:17880`
+   to Studio hub `127.0.0.1:7080`. The forced command connects only to
+   NAS port 17880. NAS port 7080 has no listener. A successful health
+   check through the tunnel proves reachability only. Confirm redemption
+   reaches the authenticated hub in the **same process** as ingestion.
+   Do not add a tunnel. No load balancing, LAN fallback, public
    proxy route or header rewriting. If this exact route is unavailable,
    leave disabled. Provision a separate shared `redeem.key` on both sides
    from secure storage (at least 32 random bytes encoded as hex, one line).

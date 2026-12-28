@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from email.message import Message
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, call
 
 import pytest
 
@@ -149,6 +149,7 @@ def test_committed_round_trip_and_replay(pilot, method):
         else:
             getattr(p.registry, method)([p.record])
     p.ssh.assert_called_once()
+    assert p.http.call_args_list == [call("127.0.0.1", 17880, timeout=3)] * 2
     args = p.ssh.call_args
     assert args.args == (relay.SSH,)
     assert args.kwargs["env"] == {} and args.kwargs["timeout"] == 12
@@ -266,8 +267,10 @@ def test_forced_command_denials(pilot, monkeypatch):
     response.status = 200
     response.read.return_value = b"invalid"
     assert relay.forced_command(io.BytesIO(b"a" * 64)) == 1
+    p.http.reset_mock()
     p.http.return_value.request.side_effect = TimeoutError()
     assert relay.forced_command(io.BytesIO(b"a" * 64)) == 1
+    p.http.assert_called_once_with("127.0.0.1", 17880, timeout=3)
     p.hook.assert_not_called()
 
 

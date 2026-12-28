@@ -233,7 +233,8 @@ def redeem(store: Path, body: bytes, proof: bytes) -> str | None:
 
 def _permit(event: bytes) -> bool:
     body = event + secrets.token_hex(32).encode()
-    conn = HTTPConnection("127.0.0.1", 7080, timeout=3)
+    # NAS end of the existing managed SSH tunnel to Studio hub port 7080.
+    conn = HTTPConnection("127.0.0.1", 17880, timeout=3)
     conn.set_debuglevel(0)
     try:
         conn.request(
