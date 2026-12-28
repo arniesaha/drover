@@ -235,3 +235,44 @@ committed event ID with the gateway's admission, the exact Nix session's
 received event and its resulting wake. Confirm no other session ran and
 no duplicate workflow effect occurred. Review failed authentication and
 ambiguous delivery separately before cutover.
+
+### Studio hub and NAS gateway placement decision (#1122)
+
+Leave the sender disconnected for this topology. The listener at
+`127.0.0.1:18789` in `server/harness/openclaw_wake.py` would be on Studio
+if called from the hub. Supplying the NAS hook credential there would
+expose it to the wrong listener. The following paths are relative to
+`src/drover/`.
+
+| Existing path | Boundary |
+| --- | --- |
+| `server/harness/continuity.py` | `_record_report` returns the same ID for insert and identical replay. `FactoryObserverContinuity.report` returns through `_transaction`, which commits after the helper returns. |
+| `server/harness/registry.py` | Single and batch harness ingestion project completions inside their own transactions. The hub can later recover pending completions at owner handoff. A host's local completion or upload success cannot establish a new committed inbox row. |
+| `server/harness/daemon.py` and `server/harness/relay_client.py` | The daemon supplies its bound port to `RelayClient`. `_loopback_request` targets that daemon using the host API bearer. Its POST routes lack an owner wake operation and `_authorized` even permits unauthenticated operation when no token is configured. Never repoint this client at the gateway. |
+| `collect/` and `harnessd-rs/` (repository root for Rust) | Neither consumes committed Factory observer inbox insertions. The historical NAS owner plugin is retired. |
+
+**Smallest candidate for review.** First confirm that a bound, authenticated
+Drover daemon already runs in the gateway's network namespace and has
+an approved, daemon-only secret source isolated from launched agents.
+A host named NAS or a checkout there proves neither. Without both
+prerequisites, keep this blocked.
+
+1. Start with one trusted producer, sequenced Drover worker completions.
+   Carry an internal inserted flag out of the actual inbox insert, preserving
+   the public ID response. Collect only fresh IDs under the locked run's
+   exact authorized owner and approved scope. Discard on rollback. Include
+   batch and handoff recovery transactions for that producer.
+2. After the outer commit, recheck owner binding and pending state. Use a
+   single opt-in operation on the existing authenticated relay to one
+   pinned NAS host. Require explicit enablement at both ends. Reject
+   generic host requests, missing credentials and mismatched bindings.
+   Only a fixed event ID field should cross that boundary. No sender
+   credential, URL, path, command, text or session override may travel.
+3. The NAS operation alone would resolve the local credential and call
+   `notify_owner`. Attempt once per fresh insertion, without relay replay.
+   A crash between commit and dispatch can lose this best-effort hint.
+   Keep polling for recovery. No response changes inbox state, owner
+   leases, attempts, acknowledgements or the producer's success result.
+   Before activation, test relay authorization, wrong-host rejection,
+   duplicate delivery and failure isolation, then complete the real
+   session receipt trial above.
