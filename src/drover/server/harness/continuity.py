@@ -24,6 +24,7 @@ from drover.server.control_outbox import (
 )
 from drover.server.db import control_plane_connection
 from drover.server.harness.factory_observer import factory_observer_projection
+from drover.server.harness.owner_relay import Binding, Candidates
 from drover.server.harness.registry import HarnessRegistry
 
 MAX_DELIVERIES = 3
@@ -246,7 +247,8 @@ def _lock_observer_session(con, session_id: str):
     lock = " FOR UPDATE" if is_postgres_connection(con) else ""
     return _row(
         con,
-        "SELECT handoff_mode FROM harness_sessions WHERE session_id = ?" + lock,
+        "SELECT handoff_mode, host_id FROM harness_sessions WHERE session_id = ?"
+        + lock,
         [session_id],
     )
 
@@ -309,6 +311,8 @@ def _record_report(
     kind: str,
     summary: str,
     received_at: datetime,
+    wake_candidates: Candidates | None = None,
+    wake_binding: Binding | None = None,
 ) -> str:
     """Insert a report using the caller's already-open control transaction."""
     payload = _validate_report(
@@ -335,6 +339,10 @@ def _record_report(
         VALUES (?, ?, ?, ?, ?, ?, ?)""",
         [event_id, run_id, source, subject, sequence, payload, received_at],
     )
+    if wake_candidates is not None and wake_binding is not None:
+        current = wake_candidates.get(wake_binding)
+        if current is None or current[0] < sequence:
+            wake_candidates[wake_binding] = (sequence, event_id)
     return event_id
 
 
@@ -422,6 +430,7 @@ def record_observer_worker_completion(
     sequence: int | None,
     payload: dict | None,
     received_at: datetime,
+    wake_candidates: Candidates | None = None,
 ) -> str | None:
     """Project one Drover completion and retain its truthful durable outcome.
 
@@ -498,7 +507,7 @@ def record_observer_worker_completion(
         )
     owner = _row(
         con,
-        "SELECT authorized_owner_id FROM factory_observer_runs WHERE run_id = ?",
+        "SELECT authorized_owner_id, authority_scope FROM factory_observer_runs WHERE run_id = ?",
         [run["run_id"]],
     )
     if not owner or not owner["authorized_owner_id"]:
@@ -520,6 +529,17 @@ def record_observer_worker_completion(
         source_event_id=event_id,
         subject=session_id,
         sequence=sequence,
+        wake_candidates=wake_candidates,
+        wake_binding=(
+            Binding(
+                owner["authorized_owner_id"],
+                run["run_id"],
+                session["host_id"],
+                session_id,
+            )
+            if owner["authority_scope"] == "implementation"
+            else None
+        ),
         kind="worker_brief_completed",
         summary="Drover harness session reported a completed turn.",
         received_at=received_at,
@@ -819,7 +839,9 @@ def finalised_session_ids(
     return released
 
 
-def record_observer_worker_completion_batch(con, records: list[dict]) -> dict[str, int]:
+def record_observer_worker_completion_batch(
+    con, records: list[dict], *, wake_candidates: Candidates | None = None
+) -> dict[str, int]:
     """Project one bounded batch in source order using the caller transaction."""
     if len(records) > MAX_COMPLETION_PROJECTION_BATCH:
         raise ValueError("completion projection batch exceeds maximum")
@@ -845,6 +867,7 @@ def record_observer_worker_completion_batch(con, records: list[dict]) -> dict[st
             sequence=record.get("sequence"),
             payload=record.get("payload"),
             received_at=record["received_at"],
+            wake_candidates=wake_candidates,
         )
         if state is not None:
             outcomes[state] = outcomes.get(state, 0) + 1

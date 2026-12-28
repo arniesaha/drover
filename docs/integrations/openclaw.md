@@ -214,14 +214,10 @@ Never reuse gateway login, Drover API, owner handoff or GitHub credentials.
 
 ### Sender and proof gates
 
-`drover.server.harness.openclaw_wake.notify_owner` is an unregistered
-one-shot adapter. A future owner-approved caller must run beside the
-trusted gateway on loopback port 18789 or use an approved private local
-forward. Studio's remote HTTP address is deliberately unsupported.
-Inject the dedicated credential from existing secret storage in memory.
-After commit, select only new inbox events bound to that owner and pass
-the report's 64-character event ID. Repeated reports can return the same
-ID, so a successful report call alone cannot establish newness.
+The disabled-by-default SSH relay calls
+`drover.server.harness.openclaw_wake.notify_owner` from the isolated NAS
+account. The fixed destination is the NAS gateway on 127.0.0.1 port 18789.
+Studio never receives the hook credential.
 
 Only the ID travels in JSON. The adapter uses a Bearer header, no proxy
 or redirects, three-second socket timeout and one retry on connect failure
@@ -238,7 +234,7 @@ ambiguous delivery separately before cutover.
 
 ### Studio hub and NAS gateway placement decision (#1122)
 
-Leave the sender disconnected for this topology. The listener at
+Keep direct hub-to-gateway delivery disabled. The listener at
 `127.0.0.1:18789` in `server/harness/openclaw_wake.py` would be on Studio
 if called from the hub. Supplying the NAS hook credential there would
 expose it to the wrong listener. The following paths are relative to
@@ -291,58 +287,102 @@ to invoke a helper would also expose wake authority to launched sessions.
   disabled. Do not add the hook token to harnessd or expose the action
   through a generic proxy, shell, terminal, or session turn.
 
-### Smallest isolated alternative for operator review
+### Restricted SSH pilot (implemented, not provisioned)
 
-Use one forced command on the existing NAS SSH server, subject to the
-following gates. This is a proposed design only. No SSH sender, command,
-grant endpoint or configuration switch exists in this change.
+Only the Studio hub may initiate a wake. The three harness registry
+ingestion paths collect the highest newly inserted sequenced Drover
+completion per binding in the outer transaction. Existing reports return
+before collection. Host spools, handoff recovery, arbitrary owner reports
+and historical inbox scans cannot initiate delivery. After commit and
+release of the database connection, a matching configuration allows
+one background SSH invocation. At most two may run concurrently. Capacity
+exhaustion drops a hint. No queue, retries or replay on startup.
 
-1. Verify an existing private SSH route with a pinned NAS host key.
-   Require a dedicated Studio hub identity inaccessible to harness
-   sessions. Use a fixed destination, batch mode, strict host checking,
-   one explicit identity, no agent, connection sharing, forwarding,
-   interactive prompts or fallback. No backup or operator key reuse.
-2. On NAS, require a separate unprivileged account with only that public
-   key, restricted to the Studio source and one administrator-owned fixed
-   command. Disable password and interactive authentication, PTY, user
-   startup files, environment injection and all forwarding. Reject any
-   original command. Read exactly one 64-character lowercase hex event
-   ID from bounded stdin followed by EOF. Use a fixed executable and
-   trusted imports outside writable checkouts. Never evaluate input.
-   Only this isolated command may resolve the existing hook credential
-   for the fixed loopback adapter. Verify the receiver's static owner
-   mapping first. If these identities cannot be isolated, stop.
-3. An ID alone proves no owner, age or novelty. For sequenced Drover
-   worker completions only, record a unique one-use notification grant
-   **in the actual new inbox insert transaction** for the approved run,
-   owner, scope and source host. An identical replay, historical row,
-   unbound completion or old handoff recovery must create no grant.
-   Use the original source receipt time as well as insertion time for
-   freshness. Include single and batch commits. Discard all staged IDs
-   on rollback. Invoke SSH only after successful outer commit, once,
-   with bounded execution and no automatic replay.
-4. Before posting, the isolated command must redeem that ID over an
-   authenticated private return path to Studio. Verify the managed
-   tunnel's destination and server identity and require a separate
-   redeem-only credential, never the harness bearer. The hub must
-   atomically consume an unexpired, unused grant under the current run
-   lock, rechecking exact binding, source, pending state and absence of
-   supersession. Deny missing, stale, replayed or wrong-owner IDs.
-   No listing or arbitrary run access. The existing owner consume/ACK
-   endpoints change workflow state and cannot serve this purpose.
-5. Commit redemption before returning permission. It authorizes one
-   immediate attempt at that instant. Owner changes after redemption
-   cannot retract an in-flight wake. No restart scan or retry after
-   ambiguous delivery. A crash after insert can lose the hint, and a
-   crash after redemption burns the attempt even if no POST occurred.
-   Persist redemption across restarts, expire unused grants and fail
-   closed on uncertainty. Neither SSH nor HTTP outcomes may alter
-   workflow, lease, delivery attempts, ACK or producer success.
+The durable inbox insert is the uniqueness barrier. The permission to
+send lives only in the inserting process for up to 12 seconds. A mutex
+protects removal before redemption. A failed check burns the permission.
+The hub checks before SSH and again on redemption under the run lock.
+It requires the exact owner, implementation scope, run, session, host,
+matching source status event and projected receipt, untouched pending
+inbox row, source timestamp within the last 60 seconds and no equal or
+later competing Drover sequence for that subject. Keep clocks synchronized.
+A change after redemption cannot recall an in-flight wake.
 
-**Rollback plan.** Disable new grants and redemption first, invalidate
-unused grants, then remove only the dedicated SSH authorization and
-redeem permission. Account for in-flight requests before retiring the
-mapping with the gateway owner. Leave backup SSH, the managed tunnel,
-harness credentials and existing polling unchanged. Before any cutover
-exercise rollback, replay after restart, concurrent redemption, wrong
-owner, expired source, transport failure and the real receipt trial above.
+The NAS command accepts exactly 64 lowercase hex bytes followed by EOF.
+It sends the ID and a fresh 32-byte nonce encoded as hex through the
+existing private return tunnel. The loopback-only POST to
+`/_internal/owner-wake/redeem` checks a dedicated HMAC-SHA256 request
+proof. Only the matching nonce-bound response with a distinct permit
+label authorizes the local hook. No general bearer, listing, arbitrary
+target, signing service or workflow consume/ACK operation is involved.
+Never log request headers, bodies, proofs or key material.
+
+A restart destroys outstanding permissions. A crash before admission can
+lose the hint. A timeout or crash after redemption can leave hook admission
+unknown. Re-ingesting the original event cannot rearm the permission.
+All outcomes leave workflow state and the existing polling path alone.
+
+#### Provisioning checklist for a separate approved rollout
+
+1. Verify separate OS identities on both machines. Neither harnessd nor
+   its children may read the pilot files, modify the trusted executable,
+   invoke the dedicated identity or access the gateway credential. Stop
+   if a shared UID or writable import path defeats this boundary. Use an
+   administrator-controlled directory `/etc/drover/owner-wake` on each
+   host. Use regular files owned by the respective service account, mode
+   0400 or 0600, with no group or other access. Do not use symlinks.
+2. Verify that `drover-nas.local` resolves privately to the NAS and
+   independently pin its exact port 22 host key in Studio's `known_hosts`
+   in that directory. Provision only the dedicated unattended SSH
+   `identity` there. The fixed client ignores ambient SSH configuration,
+   agent, certificates and shared connections. No backup identity or
+   broad operator login. Never disable host verification.
+3. On NAS install the reviewed package and dependencies in a trusted
+   environment under `/opt/drover-wake`. Restrict the separate
+   `drover-wake` account to one administrator-managed public key with
+   `restrict` and `from` limited to the Studio source address. Require
+   public-key-only authentication. Enforce this account-specific sshd
+   policy with no alternate authorized key sources, accepted environment
+   overrides or writable shell startup files. Verify the effective
+   policy before permitting access.
+
+   ```text
+   Match User drover-wake
+       AuthenticationMethods publickey
+       DisableForwarding yes
+       PermitTTY no
+       PermitUserRC no
+       PermitTunnel no
+       ForceCommand /opt/drover-wake/bin/python -I -m drover.server.harness.owner_relay
+   ```
+
+   The SSH client supplies no command. The forced program rejects
+   `SSH_ORIGINAL_COMMAND` and `SSH_TTY`. Bound runtime is 12 seconds.
+4. Verify NAS 127.0.0.1 port 7080 already terminates through the managed
+   SSH tunnel at the authenticated Studio hub's loopback listener in the
+   **same process** as ingestion. No load balancing, LAN fallback, public
+   proxy route or header rewriting. If this exact route is unavailable,
+   leave disabled. Provision a separate shared `redeem.key` on both sides
+   from secure storage (at least 32 random bytes encoded as hex, one line).
+   It must be independent of all SSH, harness and gateway credentials.
+5. Confirm the static gateway mapping above with the upgrade owner.
+   Make the existing dedicated hook credential available only as NAS
+   `hook.token` for the forced command. No hook credential in service
+   environments. On Studio supply `binding.json` with exactly five string
+   fields. Set `store` to the absolute `HarnessRegistry.control_plane_path`,
+   `owner` to the approved Nix Telegram direct session key matching the
+   static mapping, `run` to one approved Factory observer run ID,
+   `session` to its harness session ID and `host` to its source host ID.
+   Review and replace this binding explicitly for each new run.
+6. After approval, set the NAS `enabled` file to the single line `1` and
+   opt in only the Studio hub with `DROVER_OWNER_WAKE=1`. Verify denial
+   cases first, then correlate a fresh committed event with actual Nix
+   receipt and wake. Fixture HTTP responses do not satisfy this gate.
+
+**Rollback.** Withdraw Studio `binding.json` to block new sends and
+redemption, remove NAS `enabled`, and unset the Studio flag at the next
+approved service change. Allow already authorized attempts to finish.
+Revoke only the pilot SSH authorization and dedicated redemption access,
+withdraw the NAS hook file and coordinate removal of the pilot mapping
+with the gateway owner. Preserve existing polling, backup access, the
+managed tunnel, harness credentials and workflow records.

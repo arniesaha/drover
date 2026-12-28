@@ -1624,6 +1624,13 @@ class HarnessRegistry:
                 params,
             )
 
+    def _notify_committed_completions(self, candidates: dict) -> None:
+        # Host spools never send. Release the control store before dispatch.
+        if self.write_outbox and candidates:
+            from drover.server.harness.owner_relay import after_commit
+
+            after_commit(self.control_plane_path, candidates)
+
     def append_event(
         self,
         *,
@@ -1652,6 +1659,7 @@ class HarnessRegistry:
             content_preview=content_preview,
         )
         payload_json = canonical_payload(payload)
+        wake_candidates = {}
         with self._connect() as con:
             created_at = created_at or _now_for_connection(con)
             dedup_key = event_ingest_identity(
@@ -1766,11 +1774,13 @@ class HarnessRegistry:
                                 "received_at": created_at,
                             }
                         ],
+                        wake_candidates=wake_candidates,
                     )
                 con.execute("COMMIT")
             except Exception:
                 con.execute("ROLLBACK")
                 raise
+        self._notify_committed_completions(wake_candidates)
         event = self.get_event(event_id)
         if event is None:
             # The insert was a no-op because this event is already stored under
@@ -1805,6 +1815,7 @@ class HarnessRegistry:
                 unique[event_id] = record
         if not unique:
             return 0
+        wake_candidates = {}
         with self._connect() as con:
             placeholders = ", ".join("?" for _ in unique)
             existing = {
@@ -1987,11 +1998,13 @@ class HarnessRegistry:
                         completion_records[
                             offset : offset + MAX_COMPLETION_PROJECTION_BATCH
                         ],
+                        wake_candidates=wake_candidates,
                     )
                 con.execute("COMMIT")
             except Exception:
                 con.execute("ROLLBACK")
                 raise
+        self._notify_committed_completions(wake_candidates)
         return len(inserted_ids)
 
     def ingest_structured_events(self, records: list[dict[str, Any]]) -> int:
@@ -2011,6 +2024,7 @@ class HarnessRegistry:
 
         notifications: list[tuple[str, str | None, str | None, str | None, str]] = []
         inserted_count = 0
+        wake_candidates = {}
         with self._connect() as con:
             con.execute("BEGIN TRANSACTION")
             try:
@@ -2214,6 +2228,7 @@ class HarnessRegistry:
                         completion_records[
                             offset : offset + MAX_COMPLETION_PROJECTION_BATCH
                         ],
+                        wake_candidates=wake_candidates,
                     )
 
                 for session_id, inserted_events in inserted_by_session.items():
@@ -2406,6 +2421,7 @@ class HarnessRegistry:
             except Exception:
                 con.execute("ROLLBACK")
                 raise
+        self._notify_committed_completions(wake_candidates)
 
         for session_id, awaiting, harness, cwd, preview in notifications:
             self._dispatch_session_push(
