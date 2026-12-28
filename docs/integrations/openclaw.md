@@ -251,28 +251,98 @@ expose it to the wrong listener. The following paths are relative to
 | `server/harness/daemon.py` and `server/harness/relay_client.py` | The daemon supplies its bound port to `RelayClient`. `_loopback_request` targets that daemon using the host API bearer. Its POST routes lack an owner wake operation and `_authorized` even permits unauthenticated operation when no token is configured. Never repoint this client at the gateway. |
 | `collect/` and `harnessd-rs/` (repository root for Rust) | Neither consumes committed Factory observer inbox insertions. The historical NAS owner plugin is retired. |
 
-**Smallest candidate for review.** First confirm that a bound, authenticated
-Drover daemon already runs in the gateway's network namespace and has
-an approved, daemon-only secret source isolated from launched agents.
-A host named NAS or a checkout there proves neither. Without both
-prerequisites, keep this blocked.
+### Private route review (2026-12-28, no activation)
 
-1. Start with one trusted producer, sequenced Drover worker completions.
-   Carry an internal inserted flag out of the actual inbox insert, preserving
-   the public ID response. Collect only fresh IDs under the locked run's
-   exact authorized owner and approved scope. Discard on rollback. Include
-   batch and handoff recovery transactions for that producer.
-2. After the outer commit, recheck owner binding and pending state. Use a
-   single opt-in operation on the existing authenticated relay to one
-   pinned NAS host. Require explicit enablement at both ends. Reject
-   generic host requests, missing credentials and mismatched bindings.
-   Only a fixed event ID field should cross that boundary. No sender
-   credential, URL, path, command, text or session override may travel.
-3. The NAS operation alone would resolve the local credential and call
-   `notify_owner`. Attempt once per fresh insertion, without relay replay.
-   A crash between commit and dispatch can lose this best-effort hint.
-   Keep polling for recovery. No response changes inbox state, owner
-   leases, attempts, acknowledgements or the producer's success result.
-   Before activation, test relay authorization, wrong-host rejection,
-   duplicate delivery and failure isolation, then complete the real
-   session receipt trial above.
+The owner confirmed that NAS harnessd and the gateway share a Linux
+network namespace and gateway health succeeds on loopback. The deployed
+harness at `761e8919764c33473d195c92b39519efec15c796` serves plain HTTP
+on all interfaces at port 7081. A 401 on capabilities establishes an
+authentication check only. Do not send credentials there or add a wake
+route to that listener.
+
+**Transport.** The managed NAS-to-Studio SSH tunnel for hub HTTP/MCP
+does not establish a Studio-to-NAS listener. An outbound Drover relay
+could carry traffic back over the same upgraded connection if its hub
+endpoint supports WebSocket upgrade and full duplex traffic. There is
+no evidence here of an active, bound relay over that tunnel. The
+repository also documents Studio-to-NAS SSH in `docs/backup.md`.
+`scripts/backup/studio_backup.py` uses a configurable target with
+general command and transfer access. That identity is unsuitable for
+wake delivery. No backup configuration or login is needed for this review.
+
+**Authority.** In both the deployed and merged Python harness,
+`harness/pty.py` copies the daemon environment into children and starts
+them without a separate user. A daemon environment variable would leak
+the gateway token. A file readable by that same account or its ability
+to invoke a helper would also expose wake authority to launched sessions.
+
+- `harness/relay_client.py` supports verified TLS for HTTPS/WSS and also
+  accepts HTTP/WS. A host ID or relay capability proves neither TLS nor
+  where a local forward terminates. A loopback URL alone cannot
+  authenticate the hub if the tunnel disappears and the port is reused.
+- `web/app.py` attaches the host connection and `relay_manager.py` checks
+  continuing authorization when supplied. As described in
+  `docs/multi-host.md`, a bound host credential also covers registration,
+  heartbeats and event ingress. It is not independent wake authority.
+  Generic requests end at the bearer-protected daemon. The generic host
+  router in `metrics.py` can also dial direct hosts.
+- Even a new relay frame would leave the credential isolation problem.
+  A relay-only configuration change is insufficient. Keep both sides
+  disabled. Do not add the hook token to harnessd or expose the action
+  through a generic proxy, shell, terminal, or session turn.
+
+### Smallest isolated alternative for operator review
+
+Use one forced command on the existing NAS SSH server, subject to the
+following gates. This is a proposed design only. No SSH sender, command,
+grant endpoint or configuration switch exists in this change.
+
+1. Verify an existing private SSH route with a pinned NAS host key.
+   Require a dedicated Studio hub identity inaccessible to harness
+   sessions. Use a fixed destination, batch mode, strict host checking,
+   one explicit identity, no agent, connection sharing, forwarding,
+   interactive prompts or fallback. No backup or operator key reuse.
+2. On NAS, require a separate unprivileged account with only that public
+   key, restricted to the Studio source and one administrator-owned fixed
+   command. Disable password and interactive authentication, PTY, user
+   startup files, environment injection and all forwarding. Reject any
+   original command. Read exactly one 64-character lowercase hex event
+   ID from bounded stdin followed by EOF. Use a fixed executable and
+   trusted imports outside writable checkouts. Never evaluate input.
+   Only this isolated command may resolve the existing hook credential
+   for the fixed loopback adapter. Verify the receiver's static owner
+   mapping first. If these identities cannot be isolated, stop.
+3. An ID alone proves no owner, age or novelty. For sequenced Drover
+   worker completions only, record a unique one-use notification grant
+   **in the actual new inbox insert transaction** for the approved run,
+   owner, scope and source host. An identical replay, historical row,
+   unbound completion or old handoff recovery must create no grant.
+   Use the original source receipt time as well as insertion time for
+   freshness. Include single and batch commits. Discard all staged IDs
+   on rollback. Invoke SSH only after successful outer commit, once,
+   with bounded execution and no automatic replay.
+4. Before posting, the isolated command must redeem that ID over an
+   authenticated private return path to Studio. Verify the managed
+   tunnel's destination and server identity and require a separate
+   redeem-only credential, never the harness bearer. The hub must
+   atomically consume an unexpired, unused grant under the current run
+   lock, rechecking exact binding, source, pending state and absence of
+   supersession. Deny missing, stale, replayed or wrong-owner IDs.
+   No listing or arbitrary run access. The existing owner consume/ACK
+   endpoints change workflow state and cannot serve this purpose.
+5. Commit redemption before returning permission. It authorizes one
+   immediate attempt at that instant. Owner changes after redemption
+   cannot retract an in-flight wake. No restart scan or retry after
+   ambiguous delivery. A crash after insert can lose the hint, and a
+   crash after redemption burns the attempt even if no POST occurred.
+   Persist redemption across restarts, expire unused grants and fail
+   closed on uncertainty. Neither SSH nor HTTP outcomes may alter
+   workflow, lease, delivery attempts, ACK or producer success.
+
+**Rollback plan.** Disable new grants and redemption first, invalidate
+unused grants, then remove only the dedicated SSH authorization and
+redeem permission. Account for in-flight requests before retiring the
+mapping with the gateway owner. Leave backup SSH, the managed tunnel,
+harness credentials and existing polling unchanged. Before any cutover
+exercise rollback, replay after restart, concurrent redemption, wrong
+owner, expired source, transport failure and the real receipt trial above.
