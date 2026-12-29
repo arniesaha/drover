@@ -155,7 +155,34 @@ Warnings are logged as `[openclaw_sqlite] ...` by `drover-collect run`.
   an 8 MiB record limit. Larger archives are reported unavailable for retry.
 - zstd payloads compressed with a custom dictionary are not supported.
 
-## Stock owner wake pilot (#1122, inactive)
+## Waking an OpenClaw session from Drover events
+
+A stock OpenClaw gateway can wake a session when a Drover turn ends. It needs
+no plugin, inbound hook or extra credential on the hub:
+
+1. A script on the gateway host opens the session WebSocket,
+   `/harness/sessions/{id}/stream?after_seq=N`, where `N` is the last sequence
+   before the turn was sent. It ignores events until that turn's `user_input`.
+2. The script exits when it sees `turn_complete`, a turn that exited, an
+   unanswered `approval_prompt` or `session.terminated`. After a dropped
+   connection it reconnects from the last sequence it saw, so events are
+   replayed rather than lost. It also exits after a quiet period, to report a
+   stall.
+3. An OpenClaw automation with an `--on-exit` schedule runs the script and
+   starts the agent turn when it exits.
+
+The same pattern works for CI and pull requests with the
+[GitHub hint stream](../design/work-items-hub-owned-continuity.md#live-hints-for-connected-clients).
+
+The wake is a notification. Read the session's state before acting on it, and
+keep a slow reconciler for wakes that fail.
+
+This was exercised on 2026-12-29 with stock OpenClaw 2026.12.22: a completed
+turn and a session terminated mid-turn each woke the owner. It supersedes the
+SSH relay pilot below, which stays disabled: the relay binds one run at a time,
+does not retry, and needs a separate hub service account.
+
+## Stock owner wake pilot (#1122, inactive, superseded)
 
 On 2026-12-27, unauthenticated GETs against the private gateway returned
 200 JSON for `/healthz` and 200 HTML identical to `/` for `/hooks/wake`,
