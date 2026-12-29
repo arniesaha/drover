@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import time
+from collections import deque
 
 from .github import ProviderUnavailable
 
@@ -41,9 +42,71 @@ def _sha(value):
     )
 
 
+def _signal(event_type, payload):
+    """The few identifiers a listener needs to decide whether to reread GitHub."""
+
+    def mapping(value):
+        return value if isinstance(value, dict) else {}
+
+    subject = mapping(payload.get(event_type))
+    pulls = subject.get("pull_requests")
+    numbers = [mapping(pull).get("number") for pull in pulls or []]
+    if event_type == "pull_request":
+        numbers = [payload.get("number")]
+    action = payload.get("action")
+    return {
+        "event": event_type,
+        "action": action[:64] if isinstance(action, str) else None,
+        "repo": mapping(payload.get("repository")).get("full_name"),
+        "head_sha": _sha(
+            subject.get("head_sha") or mapping(subject.get("head")).get("sha")
+        ),
+        "pull_requests": [n for n in numbers if isinstance(n, int)][:20],
+        "run_id": subject.get("id") if event_type == "workflow_run" else None,
+    }
+
+
+class GitHubSignals:
+    """In-process fan-out of verified deliveries to connected listeners.
+
+    Signals are hints, not facts: they are lost on restart and a slow listener
+    can miss old ones. Listeners must reread GitHub when they connect and after
+    each signal. Durable processing stays with ``GitHubWebhookWorker``.
+    """
+
+    def __init__(self, *, capacity=256, max_listeners=16):
+        self._changed = threading.Condition()
+        self._recent = deque(maxlen=capacity)
+        self._last = 0
+        self._listeners = threading.BoundedSemaphore(max_listeners)
+
+    def publish(self, signal):
+        with self._changed:
+            self._last += 1
+            self._recent.append((self._last, signal))
+            self._changed.notify_all()
+
+    def join(self):
+        """Reserve a listener slot; returns the starting cursor, or None if full."""
+        if not self._listeners.acquire(blocking=False):
+            return None
+        with self._changed:
+            return self._last
+
+    def leave(self):
+        self._listeners.release()
+
+    def wait(self, after, timeout):
+        """Return ``(cursor, signals)`` newer than ``after``, blocking up to timeout."""
+        with self._changed:
+            self._changed.wait_for(lambda: self._last > after, timeout)
+            return self._last, [s for number, s in self._recent if number > after]
+
+
 class GitHubWebhookReceiver:
     def __init__(self, store, config):
         self.store, self.config = store, config
+        self.signals = GitHubSignals()
         self._lock = threading.Lock()
         self._health = {
             "received": 0,
@@ -89,7 +152,8 @@ class GitHubWebhookReceiver:
             return 401, {"error": "invalid webhook delivery"}
         try:
             payload = body.decode("utf-8")
-            if not isinstance(json.loads(payload), dict):
+            parsed = json.loads(payload)
+            if not isinstance(parsed, dict):
                 raise ValueError
         except (UnicodeDecodeError, ValueError, json.JSONDecodeError):
             return 400, {"error": "invalid webhook JSON"}
@@ -99,6 +163,11 @@ class GitHubWebhookReceiver:
             self.count("deduped")
             return 202, {"accepted": True, "deduped": True}
         self.count("received")
+        try:
+            self.signals.publish(_signal(event_type, parsed))
+        except (AttributeError, TypeError, ValueError):
+            # The delivery is already durable; a malformed hint must not fail it.
+            self.count("processing_errors")
         return 202, {"accepted": True}
 
 

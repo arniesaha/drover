@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import queue
+import select
 import socket
 import threading
 import time
@@ -1544,6 +1545,9 @@ class _MetricsHandler(BaseHTTPRequestHandler):
             status, body = self.collector.proxy_harness_native_transcript(session_id)
             self._send(status, "application/json", body)
             return
+        if path == "/integrations/github/events/stream":
+            self._stream_github_signals(parse_qs(parsed.query))
+            return
         if path.startswith("/harness/sessions/") and path.endswith("/stream"):
             session_id = unquote(
                 path.removeprefix("/harness/sessions/").removesuffix("/stream")
@@ -3030,6 +3034,63 @@ class _MetricsHandler(BaseHTTPRequestHandler):
         if callable(factory):
             return factory()
         return getattr(self.collector, "archive_resolver", None)
+
+    def _stream_github_signals(self, params: dict[str, list[str]]) -> None:
+        """WS handler: push a hint for each verified GitHub delivery for a repo.
+
+        Woken by the receiver, not by polling storage. The one-second wait only
+        bounds how long a client close or ping goes unanswered.
+        """
+        credential = bearer_credential(self.auth, self.headers)
+        if credential is not None and credential.scope != "device":
+            self._send(
+                403, "application/json", '{"error": "operator scope required"}\n'
+            )
+            return
+        repos = params.get("repo") or []
+        if len(repos) != 1 or not repos[0]:
+            self._send(400, "application/json", '{"error": "one repo is required"}\n')
+            return
+        key = self.headers.get("Sec-WebSocket-Key")
+        if (self.headers.get("Upgrade") or "").lower() != "websocket" or not key:
+            self._send(
+                400, "application/json", '{"error": "websocket upgrade required"}\n'
+            )
+            return
+        service = getattr(self.collector, "work_control", None)
+        receiver = getattr(service, "github_webhooks", None)
+        cursor = receiver.signals.join() if receiver is not None else None
+        if cursor is None:
+            self._send(
+                503, "application/json", '{"error": "github events unavailable"}\n'
+            )
+            return
+        try:
+            # HTTP/1.1 status line: see _stream_session_messages.
+            self.protocol_version = "HTTP/1.1"
+            self.send_response(101)
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Sec-WebSocket-Accept", accept_key(key))
+            self.end_headers()
+            self.close_connection = True
+            sock = self.connection
+            sock.settimeout(5)
+            while True:
+                cursor, signals = receiver.signals.wait(cursor, 1.0)
+                for signal in signals:
+                    if signal["repo"] == repos[0]:
+                        send_frame(sock, OPCODE_TEXT, json.dumps(signal).encode())
+                while select.select([sock], [], [], 0)[0]:
+                    frame = recv_frame(sock, max_frame_bytes=4096)
+                    if frame.opcode == OPCODE_CLOSE:
+                        return
+                    if frame.opcode == OPCODE_PING:
+                        send_frame(sock, OPCODE_PONG, frame.payload)
+        except (OSError, WebSocketClosed):
+            pass
+        finally:
+            receiver.signals.leave()
 
     def _stream_session_messages(self, session_id: str, *, after_seq: int = 0) -> None:
         """WS handler: push new structured events for a session as they land.

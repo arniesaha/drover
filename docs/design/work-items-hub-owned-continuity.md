@@ -128,6 +128,20 @@ jobs:
             -H "X-Hub-Signature-256: sha256=$sig" --data-binary @"$GITHUB_EVENT_PATH"
 ```
 
+### Live hints for connected clients
+
+`GET /integrations/github/events/stream?repo=owner/name` upgrades to a
+WebSocket and sends one JSON frame for each newly accepted delivery for that
+repository: `event`, `action`, `repo`, `head_sha`, `pull_requests` and `run_id`.
+It accepts the operator token, a device credential or a signed-in session, and
+refuses host credentials. The hub allows 16 listeners at once.
+
+Frames are hints, not facts. They are held in memory, are not replayed after a
+restart, and do not depend on a linked work item. A client must reread GitHub
+after connecting and after each frame, and keep a slow periodic reread for
+deliveries that never arrive. The hub sees only the event types the webhook is
+subscribed to; pull-request changes need `pull_request`.
+
 Migration 25 is additive: it adds `work_items.head_sha`, the additive event
 `detail`, and durable GitHub delivery/rollup tables. It does not backfill or
 alter existing values.

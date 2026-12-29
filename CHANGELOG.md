@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `GET /integrations/github/events/stream?repo=owner/name` (WebSocket) pushes a
+  hint to connected operator clients for each verified GitHub webhook delivery,
+  so they can wait for CI and pull-request changes without polling (#1122).
+
 ## [0.6.59] - 2026-12-05
 
 ### Fixed
