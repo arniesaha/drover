@@ -8,7 +8,9 @@ import sys
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -94,6 +96,7 @@ def test_restart_persists_checkpoint_inbox_lease_ack_and_action(bridge):
     # Read/recover in a different interpreter, after all DuckDB windows closed.
     script = """
 import json, sys
+from contextlib import contextmanager
 from datetime import datetime
 from drover.server.harness.continuity import FactoryObserverContinuity
 s = FactoryObserverContinuity(sys.argv[1], clock=lambda: datetime.fromisoformat(sys.argv[2]))
@@ -143,6 +146,43 @@ def test_duplicate_report_dedupe_and_divergent_identity_rejection(bridge):
     store.acknowledge(RUN, **fence, event_id=ids[0], checkpoint="Reviewed CI")
     assert report(store) == ids[0]
     assert store.consume(RUN, **fence) is None
+
+
+def test_owner_report_commit_failure_and_replay_keep_wake_opted_out(
+    bridge, monkeypatch
+):
+    store, _, _ = bridge
+    handoff(store)
+    connection = Mock(side_effect=AssertionError("unexpected hook connection"))
+    monkeypatch.setattr(
+        "drover.server.harness.openclaw_wake.HTTPConnection", connection
+    )
+
+    @contextmanager
+    def fail_commit(*args, **kwargs):
+        with control_plane_connection(*args, **kwargs) as con:
+            proxy = Mock(wraps=con)
+
+            def execute(sql, *params):
+                if sql == "COMMIT":
+                    raise RuntimeError("fixture commit failure")
+                return con.execute(sql, *params)
+
+            proxy.execute.side_effect = execute
+            yield proxy
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "drover.server.harness.continuity.control_plane_connection", fail_commit
+        )
+        with pytest.raises(RuntimeError, match="fixture commit failure"):
+            report(store)
+    assert store.status(RUN)["inbox_counts"] == {}
+
+    first = report(store)
+    assert report(store) == first
+    assert store.status(RUN)["inbox_counts"] == {"pending": 1}
+    connection.assert_not_called()
 
 
 def test_competing_owner_claims_have_one_winner(bridge):

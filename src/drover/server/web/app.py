@@ -1676,6 +1676,29 @@ class _MetricsHandler(BaseHTTPRequestHandler):
     def _do_POST(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
+        if path == "/_internal/owner-wake/redeem":
+            from drover.server.harness.owner_relay import redeem
+
+            self.close_connection = True
+            permit = None
+            if (
+                self.auth.enabled
+                and os.getenv("DROVER_OWNER_WAKE") == "1"
+                and self.client_address[0] == "127.0.0.1"
+                and "Authorization" not in self.headers
+                and self.path == path
+                and self.headers.get_all("Content-Length") == ["128"]
+                and "Transfer-Encoding" not in self.headers
+                and len(self.headers.get_all("X-Drover-Wake", [])) == 1
+            ):
+                self.connection.settimeout(3)
+                permit = redeem(
+                    self.collector.duckdb_path,
+                    self.rfile.read(128),
+                    self.headers["X-Drover-Wake"].encode(),
+                )
+            self._send(200 if permit else 404, "text/plain", permit or "")
+            return
         if path.startswith("/_internal/analytics/"):
             self._handle_host_data_bridge(path, parsed.query)
             return

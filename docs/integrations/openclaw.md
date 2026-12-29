@@ -214,14 +214,10 @@ Never reuse gateway login, Drover API, owner handoff or GitHub credentials.
 
 ### Sender and proof gates
 
-`drover.server.harness.openclaw_wake.notify_owner` is an unregistered
-one-shot adapter. A future owner-approved caller must run beside the
-trusted gateway on loopback port 18789 or use an approved private local
-forward. Studio's remote HTTP address is deliberately unsupported.
-Inject the dedicated credential from existing secret storage in memory.
-After commit, select only new inbox events bound to that owner and pass
-the report's 64-character event ID. Repeated reports can return the same
-ID, so a successful report call alone cannot establish newness.
+The disabled-by-default SSH relay calls
+`drover.server.harness.openclaw_wake.notify_owner` from the isolated NAS
+account. The fixed destination is the NAS gateway on 127.0.0.1 port 18789.
+Studio never receives the hook credential.
 
 Only the ID travels in JSON. The adapter uses a Bearer header, no proxy
 or redirects, three-second socket timeout and one retry on connect failure
@@ -235,3 +231,177 @@ committed event ID with the gateway's admission, the exact Nix session's
 received event and its resulting wake. Confirm no other session ran and
 no duplicate workflow effect occurred. Review failed authentication and
 ambiguous delivery separately before cutover.
+
+### Studio hub and NAS gateway placement decision (#1122)
+
+Keep direct hub-to-gateway delivery disabled. The listener at
+`127.0.0.1:18789` in `server/harness/openclaw_wake.py` would be on Studio
+if called from the hub. Supplying the NAS hook credential there would
+expose it to the wrong listener. The following paths are relative to
+`src/drover/`.
+
+| Existing path | Boundary |
+| --- | --- |
+| `server/harness/continuity.py` | `_record_report` returns the same ID for insert and identical replay. `FactoryObserverContinuity.report` returns through `_transaction`, which commits after the helper returns. |
+| `server/harness/registry.py` | Single and batch harness ingestion project completions inside their own transactions. The hub can later recover pending completions at owner handoff. A host's local completion or upload success cannot establish a new committed inbox row. |
+| `server/harness/daemon.py` and `server/harness/relay_client.py` | The daemon supplies its bound port to `RelayClient`. `_loopback_request` targets that daemon using the host API bearer. Its POST routes lack an owner wake operation and `_authorized` even permits unauthenticated operation when no token is configured. Never repoint this client at the gateway. |
+| `collect/` and `harnessd-rs/` (repository root for Rust) | Neither consumes committed Factory observer inbox insertions. The historical NAS owner plugin is retired. |
+
+### Private route review (2026-12-28, no activation)
+
+The owner confirmed that NAS harnessd and the gateway share a Linux
+network namespace and gateway health succeeds on loopback. The deployed
+harness at `761e8919764c33473d195c92b39519efec15c796` serves plain HTTP
+on all interfaces at port 7081. A 401 on capabilities establishes an
+authentication check only. Do not send credentials there or add a wake
+route to that listener.
+
+**Transport.** The managed NAS-to-Studio SSH tunnel for hub HTTP/MCP
+does not establish a Studio-to-NAS listener. An outbound Drover relay
+could carry traffic back over the same upgraded connection if its hub
+endpoint supports WebSocket upgrade and full duplex traffic. There is
+no evidence here of an active, bound relay over that tunnel. The
+repository also documents Studio-to-NAS SSH in `docs/backup.md`.
+`scripts/backup/studio_backup.py` uses a configurable target with
+general command and transfer access. That identity is unsuitable for
+wake delivery. No backup configuration or login is needed for this review.
+
+**Authority.** In both the deployed and merged Python harness,
+`harness/pty.py` copies the daemon environment into children and starts
+them without a separate user. A daemon environment variable would leak
+the gateway token. A file readable by that same account or its ability
+to invoke a helper would also expose wake authority to launched sessions.
+
+- `harness/relay_client.py` supports verified TLS for HTTPS/WSS and also
+  accepts HTTP/WS. A host ID or relay capability proves neither TLS nor
+  where a local forward terminates. A loopback URL alone cannot
+  authenticate the hub if the tunnel disappears and the port is reused.
+- `web/app.py` attaches the host connection and `relay_manager.py` checks
+  continuing authorization when supplied. As described in
+  `docs/multi-host.md`, a bound host credential also covers registration,
+  heartbeats and event ingress. It is not independent wake authority.
+  Generic requests end at the bearer-protected daemon. The generic host
+  router in `metrics.py` can also dial direct hosts.
+- Even a new relay frame would leave the credential isolation problem.
+  A relay-only configuration change is insufficient. Keep both sides
+  disabled. Do not add the hook token to harnessd or expose the action
+  through a generic proxy, shell, terminal, or session turn.
+
+### Restricted SSH pilot (implemented, not provisioned)
+
+Only the Studio hub may initiate a wake. The three harness registry
+ingestion paths collect the highest newly inserted sequenced Drover
+completion per binding in the outer transaction. Existing reports return
+before collection. Host spools, handoff recovery, arbitrary owner reports
+and historical inbox scans cannot initiate delivery. After commit and
+release of the database connection, a matching configuration allows
+one background SSH invocation. At most two may run concurrently. Capacity
+exhaustion drops a hint. No queue, retries or replay on startup.
+
+The durable inbox insert is the uniqueness barrier. The permission to
+send lives only in the inserting process for up to 12 seconds. A mutex
+protects removal before redemption. A failed check burns the permission.
+The hub checks before SSH and again on redemption under the run lock.
+It requires the exact owner, implementation scope, run, session, host,
+matching source status event and projected receipt, untouched pending
+inbox row, source timestamp within the last 60 seconds and no equal or
+later competing Drover sequence for that subject. Keep clocks synchronized.
+A change after redemption cannot recall an in-flight wake.
+
+The NAS command accepts exactly 64 lowercase hex bytes followed by EOF.
+It sends the ID and a fresh 32-byte nonce encoded as hex through the
+existing private return tunnel. The loopback-only POST to
+`/_internal/owner-wake/redeem` checks a dedicated HMAC-SHA256 request
+proof. Only the matching nonce-bound response with a distinct permit
+label authorizes the local hook. No general bearer, listing, arbitrary
+target, signing service or workflow consume/ACK operation is involved.
+Never log request headers, bodies, proofs or key material.
+
+A restart destroys outstanding permissions. A crash before admission can
+lose the hint. A timeout or crash after redemption can leave hook admission
+unknown. Re-ingesting the original event cannot rearm the permission.
+All outcomes leave workflow state and the existing polling path alone.
+
+#### Provisioning checklist for a separate approved rollout
+
+**Live preflight failed on Studio (2026-12-28).** The hub on port 7080
+and harnessd on port 7081 both ran as UID 501. The macOS installer loads
+both jobs as per-user LaunchAgents. The relay runs inside the hub, so an
+SSH identity and redemption key readable by that UID would also be
+accessible to harnessd and its same-user children, even at mode 0400.
+The relay's file checks cannot detect this shared identity. Keep the
+pilot disabled and do not provision credentials on this layout.
+
+1. Before provisioning and again before activation, match the live
+   `com.drover.server` and `com.drover.harnessd` PIDs from `launchctl list`
+   to their listening ports with `lsof`. Check real and effective UIDs
+   with `ps -o pid,ruid,uid`. Require a dedicated Studio hub account
+   distinct from harnessd and all worker accounts. Only the hub account
+   may use the Studio SSH identity and redemption key. Protect the hub
+   runtime, imports, launch configuration, binding and host pins from
+   worker writes. On NAS require the separate forced-command account
+   below. Stop if isolation cannot be verified. Neither harnessd nor
+   its children may read the pilot files, modify the trusted executable,
+   invoke the dedicated identity or access the gateway credential. Stop
+   if a shared UID or writable import path defeats this boundary. Use an
+   administrator-controlled directory `/etc/drover/owner-wake` on each
+   host. Use regular files owned by the respective service account, mode
+   0400 or 0600, with no group or other access. Do not use symlinks.
+2. Verify that `drover-nas.local` resolves privately to the NAS and
+   independently pin its exact port 22 host key in Studio's `known_hosts`
+   in that directory. Provision only the dedicated unattended SSH
+   `identity` there. The fixed client ignores ambient SSH configuration,
+   agent, certificates and shared connections. No backup identity or
+   broad operator login. Never disable host verification.
+3. On NAS install the reviewed package and dependencies in a trusted
+   environment under `/opt/drover-wake`. Restrict the separate
+   `drover-wake` account to one administrator-managed public key with
+   `restrict` and `from` limited to the Studio source address. Require
+   public-key-only authentication. Enforce this account-specific sshd
+   policy with no alternate authorized key sources, accepted environment
+   overrides or writable shell startup files. Verify the effective
+   policy before permitting access.
+
+   ```text
+   Match User drover-wake
+       AuthenticationMethods publickey
+       DisableForwarding yes
+       PermitTTY no
+       PermitUserRC no
+       PermitTunnel no
+       ForceCommand /opt/drover-wake/bin/python -I -m drover.server.harness.owner_relay
+   ```
+
+   The SSH client supplies no command. The forced program rejects
+   `SSH_ORIGINAL_COMMAND` and `SSH_TTY`. Bound runtime is 12 seconds.
+4. Verify the existing managed SSH tunnel from NAS `127.0.0.1:17880`
+   to Studio hub `127.0.0.1:7080`. The forced command connects only to
+   NAS port 17880. NAS port 7080 has no listener. A successful health
+   check through the tunnel proves reachability only. Confirm redemption
+   reaches the authenticated hub in the **same process** as ingestion.
+   Do not add a tunnel. No load balancing, LAN fallback, public
+   proxy route or header rewriting. If this exact route is unavailable,
+   leave disabled. Provision a separate shared `redeem.key` on both sides
+   from secure storage (at least 32 random bytes encoded as hex, one line).
+   It must be independent of all SSH, harness and gateway credentials.
+5. Confirm the static gateway mapping above with the upgrade owner.
+   Make the existing dedicated hook credential available only as NAS
+   `hook.token` for the forced command. No hook credential in service
+   environments. On Studio supply `binding.json` with exactly five string
+   fields. Set `store` to the absolute `HarnessRegistry.control_plane_path`,
+   `owner` to the approved Nix Telegram direct session key matching the
+   static mapping, `run` to one approved Factory observer run ID,
+   `session` to its harness session ID and `host` to its source host ID.
+   Review and replace this binding explicitly for each new run.
+6. After approval, set the NAS `enabled` file to the single line `1` and
+   opt in only the Studio hub with `DROVER_OWNER_WAKE=1`. Verify denial
+   cases first, then correlate a fresh committed event with actual Nix
+   receipt and wake. Fixture HTTP responses do not satisfy this gate.
+
+**Rollback.** Withdraw Studio `binding.json` to block new sends and
+redemption, remove NAS `enabled`, and unset the Studio flag at the next
+approved service change. Allow already authorized attempts to finish.
+Revoke only the pilot SSH authorization and dedicated redemption access,
+withdraw the NAS hook file and coordinate removal of the pilot mapping
+with the gateway owner. Preserve existing polling, backup access, the
+managed tunnel, harness credentials and workflow records.
